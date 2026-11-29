@@ -700,6 +700,97 @@ T.test("security: KQ в гильдии — ответ репортёра сни�
     end
 end)
 
+T.test("security: KQ в гильдии — корень уходит только перед нужным ответом", function()
+    local w, c = Build()
+    local N = w:Client({ first = "Нина", surname = "Новая", guild = "Чиллзон Север", rank = 3 })
+    w:Run(5)
+    c.V.ns.Roster.Scan(); c.B.ns.Roster.Scan()
+    w:Run(60)
+    local V, U, Ed = c.V.ns, c.V.ns.Util, c.V.ns.Ed25519
+    T.ok(V.Census.Forwarding(), "Вера пересылает гильдии")
+    local own = c.B.ns.Security.MyCertificate()
+    local foreign = V.Security.Member("Чиллзон", c.A:Name())
+    local other = V.Security.Member("Чиллзон", c.M:Name()) or V.Security.Member("Орден Чиллзона", c.G:Name())
+    T.ok(own and foreign and other, "сертификаты Бориса, Арагорна и третьего автора у Веры есть")
+    local function KP(cert) return "KP~" .. Ed.ToB64(cert.raw) end
+    local function KT(guild)
+        local r = V.Security.Roots()[U.GuildKey(guild)]
+        return "KT~" .. r.guild .. "~" .. r.name .. "~" .. r.public
+    end
+    -- Корни, поставленные перед сертификатом (ключ root:), — отдельно от копий каталога доверия.
+    local rooted, send = {}, V.Comm.Send
+    V.Comm.Send = function(dist, payload, opts)
+        if opts and opts.key and opts.key:sub(1, 5) == "root:" then
+            local done = opts.done
+            opts.done = function(ok, why)
+                if ok then rooted[payload] = (rooted[payload] or 0) + 1 end
+                if done then return done(ok, why) end
+            end
+        end
+        return send(dist, payload, opts)
+    end
+    local order, byBoris = {}, 0
+    V.Comm.Watch(function(msg, sender) if not sender then order[#order + 1] = msg end end)
+    c.B.ns.Comm.Watch(function(msg, sender) if not sender and msg == KP(own) then byBoris = byBoris + 1 end end)
+    local function Sent(msg, from)
+        for i = from or 1, #order do if order[i] == msg then return i end end
+    end
+    -- Затор: полоса GUILD Веры занята заданиями того же уровня, что и ответ на KQ.
+    local function Jam() for i = 1, 30 do V.Comm.Send("GUILD", "ZZ~" .. ("x"):rep(200) .. i, { prio = true }) end end
+    local function Ask(cert) N.ns.Comm.Send("GUILD", "KQ~" .. cert.fp, { prio = true }) end
+
+    -- Рядовой отвечает на запрос своего сертификата раньше Веры: её KP снимается, и корень
+    -- перед ним не нужен. Раньше каждый следующий KQ ставил новый KT.
+    for _ = 1, 3 do
+        Jam(); Ask(own)
+        w:Run(90)
+    end
+    T.ok(byBoris >= 3, "Борис ответил на каждый запрос: " .. byBoris) -- и плановое объявление
+    T.eq(Sent(KP(own)), nil, "Вера его KP не повторила")
+    T.eq(rooted[KT("Чиллзон Север")], nil, "и корень своей гильдии перед снятыми ответами не слала")
+
+    -- Сертификат, на который отвечает только Вера: корень его гильдии обгоняет KP, и
+    -- получатель без этого корня принимает сертификат. Корень и сам сертификат Нина забыла.
+    local store = N.ns.store.security
+    local function Forget(cert)
+        local gk = U.GuildKey(cert.guild)
+        T.ok(store.roots[gk], "у Нины корень гильдии " .. cert.guild .. " был")
+        store.roots[gk] = nil
+        if store.certs[gk] then store.certs[gk][cert.key] = nil end
+        T.eq(N.ns.Security.Member(cert.guild, cert.name), nil, "и забыты")
+    end
+    Forget(foreign)
+    local mark, before = #order + 1, rooted[KT("Чиллзон")] or 0
+    Jam(); Ask(foreign)
+    w:Run(90)
+    local kt, kp = Sent(KT("Чиллзон"), mark), Sent(KP(foreign), mark)
+    T.ok(kt and kp and kt < kp, "корень ушёл раньше нужного KP")
+    T.eq(Sent(KT("Чиллзон"), kt + 1), nil, "одна копия корня")
+    T.eq((rooted[KT("Чиллзон")] or 0) - before, 1, "и она — перед ответом")
+    T.ok(N.ns.Security.Member("Чиллзон", c.A:Name()), "Нина без корня приняла сертификат")
+
+    -- Тот же корень прозвучал в гильдии после запроса (копия каталога): KP уходит без
+    -- второй копии корня.
+    local otherRoot = KT(other.guild)
+    Forget(other)
+    mark, before = #order + 1, rooted[otherRoot] or 0
+    Jam(); Ask(other)
+    w:Run(1)
+    V.Comm.Send("GUILD", otherRoot, { prio = V.Comm.PRIO_CONTROL })
+    w:Run(90)
+    kt, kp = Sent(otherRoot, mark), Sent(KP(other), mark)
+    T.ok(kt and kp and kt < kp, "копия корня прозвучала раньше нужного KP")
+    T.eq(Sent(otherRoot, kt + 1), nil, "второй копии нет")
+    T.eq((rooted[otherRoot] or 0) - before, 0, "ответ на KQ корня не добавил")
+    T.ok(N.ns.Security.Member(other.guild, other.name), "Нина приняла и этот сертификат")
+
+    T.eq(V.Comm.Queued("kp:GUILD|"), 0, "очередь Веры разобрана")
+    T.eq(V.Comm.Queued("root:"), 0, "и корней в ней нет")
+    for name, cl in pairs({ V = c.V, B = c.B, N = N }) do
+        T.eq(#cl.ns.db.errors, 0, name .. ": " .. table.concat(cl.ns.db.errors, " | "))
+    end
+end)
+
 T.test("security: verification limits count authors and forwarders separately", function()
     local w, c = Build()
     local S = c.G.ns.Security
