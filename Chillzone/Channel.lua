@@ -20,6 +20,10 @@
 -- - INVALID_NAME (так Forever отвечает на команду канала с именем, которого не принял: /owner с
 --   «Имя Фамилия», 2026-11-14) игра понимает как «неверное название канала» и теряет канал, а
 --   сервер держит игрока в нём (повторный вход — NOT_ALLOWED_IN_CHANNEL): сломан до перезахода;
+-- - на вход сервер может ответить YOU_LEFT и YOU_JOINED, а канала в списке игры так и не
+--   будет (журнал офицера 2026-11-29, после NOT_ALLOWED_IN_CHANNEL при входе в игру): YOU_JOINED
+--   снимал отметку «не пускает», и аддон входил раз в минуту часами. Теперь JOIN_FAILS своих
+--   входов подряд без номера канала — тоже «не пускает», до следующего входа персонажа;
 -- - отправка из таймера даёт окно ошибки игры и ADDON_ACTION_BLOCKED: тогда отправка в канал
 --   выключается до перезагрузки интерфейса;
 -- - вход из аддона номера каналов игры не сдвигает, перестановка каналов не нужна.
@@ -47,6 +51,10 @@ local joined -- имя канала, в который вошли
 local index = 0
 local lock -- канал не пускает: { why, tries, try }
 local joinTries = 0 -- вызовов JoinChannelByName: один отказ считается один раз, сколько бы уведомлений ни пришло
+-- Своих входов подряд, после которых через 3 с канала нет в списке игры. Уведомление о входе
+-- счёт не сбрасывает (оно приходило и без канала), сбрасывает только номер канала.
+local JOIN_FAILS = 2
+local joinFails = 0
 -- Свои строки в окне бюджета, старые первыми: { t, text, state, only }. state: wait — ждёт эха,
 -- echo — вернулась, lost — эха не было, hand — эхо строки, набранной в канал вручную.
 -- Отклонённые сервером (THROTTLED) в счёт не идут и из списка убираются.
@@ -661,7 +669,7 @@ function Channel.Join(force)
 	local name = Channel.Name()
 	local id = tonumber((GetChannelName(name))) or 0
 	if id > 0 and not Disabled(name) then
-		joined, index = name, id
+		joined, index, joinFails = name, id, 0
 		Unlocked()
 		if Seated() then HealSoon() end -- после /reload: место прежнее, список банов мог пополниться
 		AskOwnerSoon() -- после /reload: уведомление о смене владельца могло прийти без нас
@@ -675,6 +683,7 @@ function Channel.Join(force)
 		return
 	end
 	if not force and WaitLogin() then return end
+	if force then joinFails = 0 end
 	joined = name
 	joinTries = joinTries + 1
 	ns.Log("вход в канал %s", name)
@@ -682,12 +691,16 @@ function Channel.Join(force)
 	ns.After(3, "channel check", function()
 		index = tonumber((GetChannelName(name))) or 0
 		if index <= 0 then
-			ns.Log("канал %s: войти не удалось", name)
+			joinFails = joinFails + 1
+			ns.Log("канал %s: войти не удалось (подряд %d)", name, joinFails)
+			-- Каждый вход — запрос к серверу: без конца, раз в минуту, его повторять нельзя.
+			if joinFails >= JOIN_FAILS then Locked(L.CHANNEL_WHY_NO_INDEX) end
 		elseif Disabled(name) then
 			-- После отказа во входе так и должно быть: канал не пускает до входа в игру.
 			index = 0
 			if not lock then Break(L.CHANNEL_WHY_DISABLED) end
 		else
+			joinFails = 0
 			Unlocked()
 		end
 	end)
@@ -725,7 +738,7 @@ local function Keep()
 	if Channel.Enabled() and ns.IsMember() then
 		if Channel.State() == "broken" then return end
 		-- Выключенный игрой канал Index не считает: Join разберётся, сломан он или не пускает.
-		if Channel.Index() <= 0 then Channel.Join() end
+		if Channel.Index() <= 0 then Channel.Join() else joinFails = 0 end
 	elseif joined then
 		Channel.Leave()
 	end

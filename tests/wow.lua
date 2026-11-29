@@ -878,6 +878,16 @@ local function Env(c)
 	env.JoinChannelByName = function(name, password)
 		-- Выключенный канал: до перезахода вход ничего не отправляет.
 		if c.channelDisabled == name and c.joined[name] then return end
+		-- channelLimbo: сервер отвечает YOU_LEFT и YOU_JOINED, а канала в списке клиента нет
+		-- (журнал офицера 2026-11-29, после NOT_ALLOWED_IN_CHANNEL при входе в игру).
+		if c.channelLimbo then
+			c.joins = (c.joins or 0) + 1
+			w:Schedule(w.now + 0.1, function()
+				c:Fire("CHAT_MSG_CHANNEL_NOTICE", "YOU_LEFT", "", "", "0. " .. name, "", "", 0, 0, name)
+				c:Fire("CHAT_MSG_CHANNEL_NOTICE", "YOU_JOINED", "", "", "0. " .. name, "", "", 0, 0, name)
+			end, c)
+			return
+		end
 		local ch = w.channels[name]
 		-- Сервер держит игрока в канале, а клиент его потерял, или игрок забанен: вход отклоняется.
 		if c.channelNotAllowed or (ch and ch.banned[c:Name()]) then

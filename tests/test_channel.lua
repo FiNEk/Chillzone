@@ -595,6 +595,79 @@ T.test("channel: NOT_ALLOWED_IN_CHANNEL — снова вход только п�
 	Clean(c)
 end)
 
+-- Журнал офицера 2026-11-29: вход в игру — NOT_ALLOWED_IN_CHANNEL; через час YOU_LEFT и YOU_JOINED
+-- без входа аддона (похоже, игрок сам набрал /join), канала в списке нет. YOU_JOINED снимал
+-- отметку «не пускает», и аддон входил раз в минуту больше 20 раз подряд, каждый раз — снова
+-- YOU_LEFT и YOU_JOINED без канала.
+T.test("channel: вход без номера канала — не больше двух попыток, дальше при входе в игру", function()
+	local w, c = Build()
+	local B = c.B
+	B.channelNotAllowed = true
+	B.joinedById[B.joined[CHAN]], B.joined[CHAN] = nil, nil
+	w:Run(65)
+	T.eq(B.ns.Channel.State(), "locked", "вход отклонён — канал не пускает")
+	B = w:Reload(B)
+	c.B = B
+	w:Run(120)
+	T.eq(B.joins, nil, "после /reload не пробует")
+	-- Игра потеряла выключенный канал, сервер отвечает на вход странно.
+	B.joinedById[B.joined[CHAN]], B.joined[CHAN], B.channelDisabled = nil, nil, nil
+	B.channelNotAllowed, B.channelLimbo = nil, true
+	B:Fire("CHAT_MSG_CHANNEL_NOTICE", "YOU_LEFT", "", "", "0. " .. CHAN, "", "", 0, 0, CHAN)
+	B:Fire("CHAT_MSG_CHANNEL_NOTICE", "YOU_JOINED", "", "", "0. " .. CHAN, "", "", 0, 0, CHAN)
+	w:Run(1800)
+	T.eq(B.joins, 2, "две попытки, а не раз в минуту")
+	T.eq(Logged(B, "войти не удалось"), 2)
+	T.eq(Logged(B, "после входа канала нет в списке игры, попытка 1), следующая — при входе в игру"), 1)
+	T.eq(B.ns.Channel.State(), "locked")
+	B:Slash("/cz1", "без канала")
+	T.eq(ChannelSent(w, "Борис Быстрый", "без канала"), 0)
+	w:Run(30)
+	T.eq(c.G:Saw("без канала"), 1, "строка дошла через реле")
+	-- Ещё одно случайное YOU_JOINED без канала: не больше одной попытки.
+	B:Fire("CHAT_MSG_CHANNEL_NOTICE", "YOU_JOINED", "", "", "0. " .. CHAN, "", "", 0, 0, CHAN)
+	w:Run(600)
+	T.eq(B.joins, 3, "одна попытка после случайного уведомления")
+	T.eq(B.ns.Channel.State(), "locked")
+	B.channelLimbo = nil
+	B = Reenter(w, c, false)
+	T.ok(B.joined[CHAN] and B.channelDisabled == nil, "после перезахода в канале")
+	T.eq(B.ns.Channel.State(), "ok")
+	B:Slash("/cz1", "снова в канале")
+	T.eq(ChannelSent(w, "Борис Быстрый", "снова в канале"), 1)
+	Clean(c)
+end)
+
+T.test("channel: вход дольше проверки — канал не теряется, счёт неудач сбрасывается", function()
+	local w, c = Build()
+	local B = c.B
+	-- Первый вход: через 3 с канала нет, дальше он появляется без нового входа.
+	B.channelLimbo = true
+	B.joinedById[B.joined[CHAN]], B.joined[CHAN] = nil, nil
+	local joins = B.joins or 0
+	for _ = 1, 130 do
+		if (B.joins or 0) > joins then break end
+		w:Run(1)
+	end
+	w:Run(4) -- проверка через 3 с после входа
+	T.eq(B.joins, joins + 1)
+	T.eq(Logged(B, "войти не удалось (подряд 1)"), 1)
+	B.channelLimbo = nil
+	B.nextChan = (B.nextChan or 4) + 1
+	B.joined[CHAN], B.joinedById[B.nextChan] = B.nextChan, CHAN
+	w:Run(65)
+	T.eq(B.ns.Channel.State(), "ok", "одна неудача — не «не пускает»")
+	B:Slash("/cz1", "канал пришёл")
+	T.eq(ChannelSent(w, "Борис Быстрый", "канал пришёл"), 1)
+	-- Канал снова пропал: счёт начат заново, а не продолжен.
+	B.channelLimbo = true
+	B.joinedById[B.joined[CHAN]], B.joined[CHAN] = nil, nil
+	w:Run(65)
+	T.eq(Logged(B, "войти не удалось (подряд 1)"), 2, "после номера канала счёт с нуля")
+	T.eq(B.ns.Channel.State(), "ok", "одна неудача после удачи — ещё пробует")
+	Clean(c)
+end)
+
 -- Forever 2026-11-14: на /owner с «Имя Фамилия» сервер ответил INVALID_NAME, игра потеряла канал,
 -- а сервер держал игрока в нём (повторный вход — NOT_ALLOWED_IN_CHANNEL).
 T.test("channel: INVALID_NAME — игра теряет канал, сервер держит игрока: сломан до перезахода, без входа", function()
