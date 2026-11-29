@@ -1,5 +1,11 @@
 -- Диагностика исходящих шёпотов всех аддонов. Только безопасные пост-хуки:
 -- аргументы и результат отправки не меняем, текст сообщений и пакетов не читаем.
+--
+-- Ошибка игры о частоте («Вы слишком сильно разогнались») — ограничитель запросов на сервере Forever,
+-- какой счётчик за ним стоит, неизвестно. Поэтому те же пост-хуки и ещё несколько (канал, /who, ростер)
+-- всегда, без записи журнала, считают запросы к серверу всех аддонов и самой игры за REQUEST_WINDOW
+-- секунд; у всех, кроме аддон-сообщений, запоминается место последнего вызова. При ошибке о частоте
+-- журнал пишет её ключ в игре и эти запросы.
 local ADDON, ns = ...
 local D = { coverage = {} }
 ns.Diagnostics = D
@@ -83,28 +89,101 @@ local function Observe(api, prefix, dist, target)
 	Remember(api, prefix, target, false)
 end
 
+---------------------------------------------------------------------------
+-- Запросы к серверу за последние REQUEST_WINDOW секунд: по секундам, без записи журнала
+---------------------------------------------------------------------------
+local REQUEST_WINDOW = 16
+-- requests[метка] = { n = {доля = вызовов}, own = {доля = из них Chillzone}, t = {доля = секунда}, at, source }
+local requests = {}
+
+local function Request(api, own, source)
+	local now = ns.Now()
+	local sec = math.floor(now)
+	local r = requests[api]
+	if not r then
+		r = { n = {}, own = {}, t = {} }
+		requests[api] = r
+	end
+	local slot = sec % REQUEST_WINDOW + 1
+	if r.t[slot] ~= sec then r.t[slot], r.n[slot], r.own[slot] = sec, 0, 0 end
+	r.n[slot] = r.n[slot] + 1
+	if own then r.own[slot] = r.own[slot] + 1 end
+	r.at, r.source = now, source
+end
+
+-- Метка с полосой: "C_ChatInfo.SendAddonMessage/GUILD".
+local function Lane(api, dist)
+	dist = Text(dist)
+	return dist and dist:find("^%u+$") and api .. "/" .. dist or api
+end
+
+-- Строка для журнала: самые частые первыми, у каждого — давность и место последнего вызова.
+local function Requests()
+	local now = ns.Now()
+	local sec = math.floor(now)
+	local list = {}
+	for api, r in pairs(requests) do
+		local n, own = 0, 0
+		for slot, t in pairs(r.t) do
+			if t > sec - REQUEST_WINDOW then n, own = n + r.n[slot], own + r.own[slot] end
+		end
+		if n > 0 then list[#list + 1] = { api = api, n = n, own = own, ago = now - r.at, source = r.source } end
+	end
+	if #list == 0 then return "нет" end
+	table.sort(list, function(a, b)
+		if a.n ~= b.n then return a.n > b.n end
+		return a.api < b.api
+	end)
+	local parts = {}
+	for i, e in ipairs(list) do
+		local text = ("%s %d"):format(e.api, e.n)
+		if e.own > 0 then text = text .. (", из них Chillzone %d"):format(e.own) end
+		text = text .. (", последний %d с назад"):format(math.floor(e.ago))
+		if e.source then text = text .. ": " .. e.source end
+		parts[i] = text
+	end
+	return table.concat(parts, "; ")
+end
+
+-- Запросы, у которых запоминается место вызова: редкие, а вызвать их может и сам игрок.
+local PLAIN = { "JoinChannelByName", "JoinPermanentChannel", "JoinTemporaryChannel", "LeaveChannelByName",
+	"DisplayChannelOwner", "SetChannelPassword", "ChannelUnban", "ChannelBan", "ChannelKick",
+	"ListChannelByName", "GuildRoster", "SendWho" }
+
 function D.Install()
 	if type(hooksecurefunc) ~= "function" then
 		D.coverage.hooksecurefunc = L.JOURNAL_HOOK_FAILED
 		return
 	end
-	local function hook(owner, name, chat)
-		local api = owner == _G and name or "C_ChatInfo." .. name
+	local function hook(owner, space, name, kind)
+		local api = space and space .. "." .. name or name
 		if type(owner) ~= "table" or type(owner[name]) ~= "function" or installed[api] then return end
 		local callback
-		if chat then
-			callback = function(_, dist, language, target) Observe(api, "—", dist, target) end
+		if kind == "chat" then
+			callback = function(_, dist, language, target)
+				Request(Lane(api, dist), false, Source())
+				Observe(api, "—", dist, target)
+			end
+		elseif kind == "addon" then
+			callback = function(prefix, _, dist, target)
+				Request(Lane(api, dist), ownDepth > 0)
+				Observe(api, prefix, dist, target)
+			end
 		else
-			callback = function(prefix, _, dist, target) Observe(api, prefix, dist, target) end
+			callback = function() Request(api, false, Source()) end
 		end
 		local ok = pcall(hooksecurefunc, owner, name, callback)
 		installed[api] = ok or nil
 		D.coverage[api] = ok and L.JOURNAL_HOOK_OK or L.JOURNAL_HOOK_FAILED
 	end
 	for _, name in ipairs({ "SendAddonMessage", "SendAddonMessageLogged", "SendChatMessage" }) do
-		hook(C_ChatInfo, name, name == "SendChatMessage")
-		hook(_G, name, name == "SendChatMessage")
+		local kind = name == "SendChatMessage" and "chat" or "addon"
+		hook(C_ChatInfo, "C_ChatInfo", name, kind)
+		hook(_G, nil, name, kind)
 	end
+	for _, name in ipairs(PLAIN) do hook(_G, nil, name, "plain") end
+	hook(C_GuildInfo, "C_GuildInfo", "GuildRoster", "plain")
+	hook(C_FriendList, "C_FriendList", "SendWho", "plain")
 end
 
 function D.SetEnabled(on)
@@ -114,16 +193,76 @@ function D.SetEnabled(on)
 	ns.Log("v%s: %s", ns.VERSION, on and L.DEBUG_ON or L.DEBUG_OFF)
 end
 
+local seenErrors = {} -- при записи журнала прочие ошибки игры пишутся по разу на тип до /reload
+
 function D.Clear()
-	ns.db.log, ns.db.errors, recent = {}, {}, {}
+	ns.db.log, ns.db.errors, recent, seenErrors = {}, {}, {}, {}
 	ns.Perf.Clear()
 	ns.Net.Clear()
 	ns.Log(L.JOURNAL_CLEARED)
 end
 
+---------------------------------------------------------------------------
+-- Ошибки игры
+---------------------------------------------------------------------------
+-- Ключ сервера Forever неизвестен, поэтому ошибка о частоте узнаётся и по ключу, и по тексту.
+local THROTTLE_KEYS = { "THROTTL", "TOO_FAST", "TOO_OFTEN" }
+local THROTTLE_TEXTS = { "разогнал", "too fast", "too quickly", "too often" }
+local THROTTLE_GAP = 1 -- чаще одной записи в секунду не пишется
+local lastThrottle = -math.huge
+
+local function Throttle(key, text)
+	if key then
+		for _, p in ipairs(THROTTLE_KEYS) do
+			if key:find(p, 1, true) then return true end
+		end
+	end
+	if text then
+		local lower = text:lower()
+		for _, p in ipairs(THROTTLE_TEXTS) do
+			if lower:find(p, 1, true) then return true end
+		end
+	end
+	return false
+end
+
+local function Throttled(event, kind, key, text)
+	local now = ns.Now()
+	if now - lastThrottle < THROTTLE_GAP then return end
+	lastThrottle = now
+	ns.Log("ошибка игры о частоте (%s, тип %s, ключ %s): %q; запросы к серверу за %d с: %s; "
+		.. "очередь Chillzone: GUILD %d, WHISPER %d", event, tostring(kind or "?"), key or "?",
+		((text or "?"):gsub("|", "||")), REQUEST_WINDOW, Requests(),
+		ns.Comm.QueueSize("GUILD"), ns.Comm.QueueSize("WHISPER"))
+end
+
+-- UI_ERROR_MESSAGE и UI_INFO_MESSAGE: тип и текст; старые клиенты передают только текст.
+local function GameMessage(event, kind, text)
+	if text == nil and type(kind) == "string" then kind, text = nil, kind end
+	text = Text(text)
+	if Secret(kind) or type(kind) ~= "number" then kind = nil end
+	local key
+	if kind and type(GetGameMessageInfo) == "function" then
+		local ok, id = pcall(GetGameMessageInfo, kind)
+		key = ok and Text(id) or nil
+	end
+	if Throttle(key, text) then return Throttled(event, kind, key, text) end
+	if not D.Enabled() then return end
+	local seen = key or kind or text
+	if not seen or seenErrors[seen] then return end
+	seenErrors[seen] = true
+	ns.Log("%s, первая за сессию такого типа: %q, тип %s, ключ %s", event,
+		((text or "?"):gsub("|", "||")), tostring(kind or "?"), key or "?")
+end
+
+ns.RegisterEvent("UI_ERROR_MESSAGE", function(kind, text) GameMessage("UI_ERROR_MESSAGE", kind, text) end)
+ns.RegisterEvent("UI_INFO_MESSAGE", function(kind, text) GameMessage("UI_INFO_MESSAGE", kind, text) end)
+
 -- Ответы системы пишутся независимо от наличия и давности наших отправок.
 -- Привязка к шёпоту означает совпадение адресата, а не доказанную доставку.
 ns.RegisterEvent("CHAT_MSG_SYSTEM", function(text)
+	local plain = Text(text)
+	if plain and Throttle(nil, plain) then Throttled("CHAT_MSG_SYSTEM", nil, nil, plain) end
 	if not D.Enabled() then return end
 	text = Text(text)
 	if not text then ns.Log("CHAT_MSG_SYSTEM: защищённая строка"); return end

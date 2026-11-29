@@ -150,6 +150,68 @@ T.test("diagnostics: выключенная запись и защищённые
 	T.eq(#c.ns.db.errors, 0, "ошибка чтения стека не выходит из диагностического хука")
 end)
 
+T.test("diagnostics: ошибка игры о частоте пишется без записи журнала, с ключом и запросами", function()
+	local w, c = Fresh("Чиллзон")
+	T.no(c.ns.Diagnostics.Enabled())
+	c.gameMessages = { [717] = "ERR_UNKNOWN_717", [50] = "ERR_OUT_OF_RANGE" }
+	c.env.debugstack = function() return "Interface\\AddOns\\OtherAddon\\Poll.lua:7: in function <Poll.lua:5>" end
+	c.env.C_GuildInfo.GuildRoster()
+	c.ns.Comm.SendNow("GUILD", "H1~test")
+	c.env.C_ChatInfo.SendAddonMessage("OTHER", "private-payload", "GUILD")
+	c:CallHooks("JoinChannelByName", "ChillzoneChatA")
+	w.now = w.now + 3
+	local before = #c.ns.db.log
+	c:Fire("UI_ERROR_MESSAGE", 50, "Слишком далеко.")
+	T.eq(#c.ns.db.log, before, "прочие ошибки без записи журнала не пишутся")
+	c:Fire("UI_ERROR_MESSAGE", 717, "Вы слишком сильно разогнались")
+	c:Fire("UI_ERROR_MESSAGE", 717, "Вы слишком сильно разогнались")
+	T.eq(#c.ns.db.log, before + 1, "не чаще раза в секунду")
+	local line = c.ns.db.log[#c.ns.db.log]
+	for _, text in ipairs({ "ошибка игры о частоте (UI_ERROR_MESSAGE, тип 717, ключ ERR_UNKNOWN_717)",
+		"разогнались", "за 16 с", "C_ChatInfo.SendAddonMessage/GUILD 2, из них Chillzone 1, последний 3 с назад",
+		"C_GuildInfo.GuildRoster 1, последний 3 с назад: Interface\\AddOns\\OtherAddon\\Poll.lua:7",
+		"JoinChannelByName 1", "очередь Chillzone: GUILD 0, WHISPER 0" }) do
+		T.ok(line:find(text, 1, true), text)
+	end
+	T.no(line:find("private-payload", 1, true))
+	T.no(line:find("ERR_OUT_OF_RANGE", 1, true))
+
+	-- Старый клиент передаёт только текст; запросы старше окна не считаются.
+	w.now = w.now + 20
+	c:Fire("UI_ERROR_MESSAGE", "Вы слишком сильно разогнались")
+	line = c.ns.db.log[#c.ns.db.log]
+	T.ok(line:find("(UI_ERROR_MESSAGE, тип ?, ключ ?)", 1, true), line)
+	T.ok(line:find("запросы к серверу за 16 с: нет;", 1, true), line)
+
+	-- Ключ узнаётся и без текста, системная строка — по тексту.
+	w.now = w.now + 2
+	c.gameMessages[718] = "ERR_CHAT_THROTTLED"
+	c:Fire("UI_ERROR_MESSAGE", 718, "")
+	T.ok(c.ns.db.log[#c.ns.db.log]:find("ключ ERR_CHAT_THROTTLED", 1, true))
+	w.now = w.now + 2
+	c:Fire("CHAT_MSG_SYSTEM", "You are doing that too fast.")
+	T.ok(c.ns.db.log[#c.ns.db.log]:find("ошибка игры о частоте (CHAT_MSG_SYSTEM", 1, true))
+	T.eq(#c.ns.db.errors, 0)
+end)
+
+T.test("diagnostics: при записи журнала прочие ошибки игры пишутся по разу на тип", function()
+	local _, c = Fresh("Чиллзон")
+	c.gameMessages = { [50] = "ERR_OUT_OF_RANGE" }
+	c.ns.Diagnostics.SetEnabled(true)
+	c:Fire("UI_ERROR_MESSAGE", 50, "Слишком далеко.")
+	c:Fire("UI_ERROR_MESSAGE", 50, "Слишком далеко.")
+	c:Fire("UI_INFO_MESSAGE", 51, "Задание выполнено.")
+	local log = Log(c)
+	local _, n = log:gsub("ERR_OUT_OF_RANGE", "")
+	T.eq(n, 1)
+	T.ok(log:find("UI_INFO_MESSAGE, первая за сессию такого типа: \"Задание выполнено.\", тип 51, ключ ?", 1, true))
+	T.no(log:find("о частоте", 1, true))
+	c.ns.Diagnostics.Clear()
+	c:Fire("UI_ERROR_MESSAGE", 50, "Слишком далеко.")
+	T.ok(Log(c):find("ERR_OUT_OF_RANGE", 1, true), "после очистки тип пишется снова")
+	T.eq(#c.ns.db.errors, 0)
+end)
+
 T.test("diagnostics: свежие ошибки датированы, старые явно помечены, очистка работает", function()
 	local _, c = Fresh("Чиллзон")
 	c.ns.db.errors = { "event CHAT_MSG_GUILD: GuildChat.lua:49: старая ошибка" }

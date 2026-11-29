@@ -709,6 +709,8 @@ local function Env(c)
 	end
 	env.UnitLevel = function() return c.level end
 	env.issecretvalue = function() return false end
+	-- Ключ сообщения игры по его типу; тест задаёт свой c.gameMessages.
+	env.GetGameMessageInfo = function(kind) return c.gameMessages and c.gameMessages[kind] end
 	env.GetMaxPlayerLevel = function() return 60 end
 	c.invites, c.partyInvites, c.whoQueries = {}, {}, {}
 	env.InviteUnit = function(name) c.partyInvites[#c.partyInvites + 1] = name end
