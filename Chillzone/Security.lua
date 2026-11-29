@@ -404,15 +404,64 @@ function S.NotReadyReason()
     local root = guild and Root(guild)
     return root and CertificateWait(root) or ns.L.AUTH_NOT_READY
 end
+-- KP и KT, прозвучавшие в гильдии целиком (свои и чужие): [байты] = когда. Ответ на KQ ждёт в
+-- очереди GUILD иногда минутами, а на тот же KQ отвечают двое: владелец и репортёр. Тот же
+-- KP, прозвучавший после запроса, ещё не ушедший ответ снимает (skip в обработчике KQ), а
+-- корень перед ответом — и тот же KT после запроса (ShareRoot). Чужой KT в счёт, только если
+-- его примут, как обработчик KT: от офицера по свежему ростеру.
+local heard, heardCount = {}, 0
+local HEARD_KEEP, HEARD_MAX = 300, 200
+ns.Comm.Watch(function(msg, sender)
+    local kind = msg:sub(1, 3)
+    if kind ~= "KP~" and kind ~= "KT~" then return end
+    if kind == "KT~" and sender
+        and not (ns.Roster.Fresh() and ns.Roster.IsOfficerRank(ns.Roster.RankOf(sender))) then return end
+    local now = ns.Now()
+    if not heard[msg] then heardCount = heardCount + 1 end
+    heard[msg] = now
+    if heardCount <= HEARD_MAX then return end
+    heardCount = 0
+    for wire, at in pairs(heard) do
+        if now - at > HEARD_KEEP then heard[wire] = nil else heardCount = heardCount + 1 end
+    end
+end)
+local function Heard(wire, since) return (heard[wire] or -1e9) >= since end
+-- Зачем ждёт в очереди объявление корня гильдии (задание root:<гильдия>, одно на гильдию):
+-- always — без условий; asks — только перед ответами на KQ: [байты KP] = когда спросили.
+local rootNeed = {}
+-- Объявление только ради ответов на KQ не нужно, если после каждого запроса уже прозвучал
+-- этот же KT (спросивший корень знает) или тот же KP (ответ снимется, и корень перед ним ни к чему).
+local function RootServed(need, wire)
+    if need.always then return false end
+    for kp, at in pairs(need.asks) do
+        if not Heard(wire, at) and not Heard(kp, at) then return false end
+    end
+    return true
+end
 -- priority: корень перед сертификатом уходит с приоритетом сертификата и прямо перед ним
 -- (ещё не отправленное объявление того же корня поднимается в очереди). Без priority —
 -- фоновое повторное объявление, которое не обгоняет чат.
 -- before — ключ сертификата: KT должен обогнать и уже ожидающий или отправляемый KP.
-local function ShareRoot(guild, root, priority, before)
-    if root and S.CanAdmin() then
-        ns.Comm.Send("GUILD", "KT~" .. guild .. "~" .. root.name .. "~" .. root.public,
-            { prio = priority, key = "root:" .. U.GuildKey(guild), before = before, guard = S.CanAdmin })
+-- kp, askedAt — корень нужен только перед этим ответом на KQ, пришедший в askedAt (RootServed).
+-- Без них объявление безусловное: фон, первое объявление, выдача, KP шёпотом. Повторы
+-- копятся в одном задании: безусловное остаётся безусловным.
+local function ShareRoot(guild, root, priority, before, kp, askedAt)
+    if not root or not S.CanAdmin() then return end
+    local gk, wire = U.GuildKey(guild), "KT~" .. guild .. "~" .. root.name .. "~" .. root.public
+    local key = "root:" .. gk
+    local need = rootNeed[gk]
+    if not need or ns.Comm.Queued(key, true) == 0 then
+        need = { asks = {} }
+        rootNeed[gk] = need
     end
+    if kp then
+        need.asks[kp] = math.max(need.asks[kp] or askedAt, askedAt)
+    else
+        need.always = true
+    end
+    ns.Comm.Send("GUILD", wire, { prio = priority, key = key, before = before, guard = S.CanAdmin,
+        skip = function() return RootServed(need, wire) end,
+        done = function() if rootNeed[gk] == need then rootNeed[gk] = nil end end })
 end
 -- Снять с ключа public отметку об отзыве (см. Forget).
 local function Unretire(gk, public)
@@ -1465,22 +1514,6 @@ ns.Comm.On("KP", function(msg, sender, dist)
         if c.key == U.Key(sender) then ns.Fire("AUTH_PEER", c, sender) end
     end, sender)
 end)
--- KP, прозвучавшие в гильдии целиком (свои и чужие): [байты] = когда. Ответ на KQ ждёт в
--- очереди GUILD иногда минутами, а на тот же KQ отвечают двое: владелец и репортёр. Тот же
--- KP, прозвучавший после запроса, ещё не ушедший ответ снимает (skip в обработчике KQ).
-local heardKp, heardKpCount = {}, 0
-local HEARD_KP_KEEP, HEARD_KP_MAX = 300, 200
-ns.Comm.Watch(function(msg)
-    if msg:sub(1, 3) ~= "KP~" then return end
-    local now = ns.Now()
-    if not heardKp[msg] then heardKpCount = heardKpCount + 1 end
-    heardKp[msg] = now
-    if heardKpCount <= HEARD_KP_MAX then return end
-    heardKpCount = 0
-    for wire, at in pairs(heardKp) do
-        if now - at > HEARD_KP_KEEP then heardKp[wire] = nil else heardKpCount = heardKpCount + 1 end
-    end
-end)
 -- Запрос сертификата по отпечатку. Шёпотом отвечает любой, у кого он проверен. В гильдии —
 -- только владелец или репортёр (и прежний, пока передаёт дела): они и шлют в гильдию
 -- подписанные пакеты. Один KP на всех.
@@ -1499,11 +1532,12 @@ ns.Comm.On("KQ", function(msg, sender, dist)
         if c.key ~= ns.myKey and not (ns.Census and ns.Census.Forwarding()) then return end
         served[key] = now
         local queuedKey, wire = "kp:" .. key, "KP~" .. Ed.ToB64(raw)
-        ShareRoot(c.guild, Root(c.guild), true, queuedKey)
+        -- Корень перед ответом снимается вместе с ним или если он сам прозвучал после запроса.
+        ShareRoot(c.guild, Root(c.guild), true, queuedKey, wire, now)
         -- На KQ о сертификате согильдийца отвечают и он сам, и репортёр. Ответ, ещё не ушедший,
         -- когда тот же KP уже прозвучал после запроса, гильдии не нужен.
         ns.Comm.Send("GUILD", wire, { prio = true, key = queuedKey,
-            skip = function() return (heardKp[wire] or -1e9) >= now end })
+            skip = function() return Heard(wire, now) end })
         return
     end
     if not Budget("q:" .. Peer(sender), 20) then return end
