@@ -72,6 +72,7 @@ read_globals = {
 	"GetCursorInfo",
 	"GetCursorPosition",
 	"GetGuildInfo",
+	"GetGameMessageInfo",
 	"GetGuildRosterInfo",
 	"GetGuildRosterLastOnline",
 	"GetItemInfo",
