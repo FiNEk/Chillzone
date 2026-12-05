@@ -4,11 +4,16 @@
 --
 -- Модель рисует сцена (ModelScene), как окно персонажа Forever: у DressUpModel там нет смены расы.
 -- Чужого персонажа целиком (с кожей, лицом и причёской) игра рисует только рядом с ним. Облик тела
--- по номеру (SetModelByCreatureDisplayID) она рисует без кожи — белым (проверено в игре). Поэтому
--- чужая модель — свой персонаж, раздетый и переодетый в присланное, а если раса другая — с расой из
--- ответа (SetModelByUnit с customRaceID): пол, лицо и причёска тогда свои или обычные для расы. Облик
--- по номеру — только если игра не приняла расу. Свой персонаж — как есть. Предметы надеваются, когда
--- модель загрузилась; что игра ещё не прочла, надевается повторно. Камера своя: по размерам модели,
+-- по номеру (SetModelByCreatureDisplayID) она рисует без кожи — белым, но в надетом (проверено в игре).
+-- Поэтому чужая модель — свой персонаж, раздетый и переодетый в присланное, а если раса другая — с
+-- расой из ответа (SetModelByUnit с customRaceID): пол, лицо и причёска тогда свои или обычные для
+-- расы (раса с кожей — проверено в игре). Свой персонаж грузится одетым в своё: так его грузит игра в
+-- примерочной и в магазине перед примеркой, а загруженный без одежды (autoDress = false) остался голым
+-- (проверено в игре). Пока его не раздели, он не виден. Облик по номеру — если игра не приняла расу
+-- или не надела на своё тело ни одного предмета. Свой персонаж — как есть. Предметы надеваются, когда
+-- модель загрузилась; что игра ещё не прочла, надевается повторно, а через WEAR_AGAIN всё надевается
+-- ещё раз: если игра догрузила модель позже, на ней не останется своего. Чем кончилось, если надето не
+-- всё, — строка в журнале. Камера своя: по размерам модели,
 -- чтобы любая раса стояла целиком; первые секунды после загрузки размеры перемеряются — пока модель
 -- грузится, игра называет их неверно. Поворот — мышью. Клиент без сцены или ответ без расы и облика —
 -- модели нет; не нарисовалась — строка в журнале.
@@ -34,6 +39,7 @@ local LOAD_WAIT = 5 -- столько ждём загрузки модели
 local FIT_TIME = 2.5 -- столько после загрузки камера следит за размерами модели
 local FIT_MOVE = 0.03 -- доля роста, на которую должны сдвинуться размеры, чтобы камера пошла за ними
 local WEAR_GAP, WEAR_TRIES = 0.5, 10 -- повтор предметов, которых игра ещё не прочла
+local WEAR_AGAIN = 1 -- через столько после одевания всё надевается ещё раз
 -- Видные на модели ячейки: голова, плечи, рубашка, грудь, пояс, ноги, ступни, запястья, кисти, спина,
 -- гербовая накидка; оружие — каждое в свою руку. Шея, кольца, аксессуары и дальний бой не видны.
 local WORN = {
@@ -43,7 +49,7 @@ local WORN = {
 local TRY = Enum and Enum.ItemTryOnReason or {}
 local TRY_OK, TRY_LATER = TRY.Success or 0, TRY.DataPending or 3
 local frame, changed
-local model -- { scene, actor, sig, how, failed, told, at, loaded, box, dress, facing, dragX, busy }
+local model -- { scene, actor, sig, gear, how, failed, told, wornTold, at, loaded, box, dress, facing, dragX, busy }
 local slots = {} -- [ячейка] = кнопка
 local shown = {} -- [ячейка] = номер предмета на кукле
 local target -- { name, key, guild, class, level }: кого осматриваем
@@ -201,6 +207,58 @@ local function Fail(why)
 	model.scene:Hide()
 end
 
+-- Одевание: list — что ещё надеть, all — всё присланное, pass — первый раз или повтор через WEAR_AGAIN.
+local function Outfit(list, pass, at)
+	return { list = list, all = list, pass = pass, tries = 0, worn = 0, refused = 0, next = at }
+end
+
+-- Сколько предметов игра держит на модели (GetItemTransmogInfoList) или nil — не говорит.
+local function OnModel(actor)
+	local list = Call(actor, "GetItemTransmogInfoList")
+	if type(list) ~= "table" then return nil end
+	local n = 0
+	for _, info in pairs(list) do
+		if type(info) == "table" and (tonumber(info.appearanceID) or 0) > 0 then n = n + 1 end
+	end
+	return n
+end
+
+-- Облик по номеру вместо своего тела, на которое игра не надела ни одного предмета: он без кожи, зато в
+-- присланном (all — что надеть). true — облик загружен.
+local function Plain(why, all)
+	local m, gear = model, model.gear
+	if not (gear and gear.display) then return false end
+	local actor = m.actor
+	Call(actor, "ClearModel")
+	local ok, drawn = pcall(actor.SetModelByCreatureDisplayID, actor, gear.display, false)
+	if not ok or drawn == false then return false end
+	ns.Log("осмотр: модель %s — облик без кожи: %s", target and target.name or "?", why)
+	m.how = "plain"
+	Call(actor, "SetAlpha", 1)
+	Call(actor, "SetYaw", m.facing)
+	m.at, m.loaded, m.box = GetTime(), nil, nil
+	m.dress = Outfit(all, 1, 0)
+	return true
+end
+
+-- Чем кончилось одевание d: всё надето — ничего; иначе строка в журнале (одна на игрока и
+-- снаряжение), а если на своё тело игра не надела ничего и ничего не ждёт — облик по номеру. Сколько
+-- предметов игра держит на модели, — только для журнала: что она отвечает на Forever, не проверено.
+local function Dressed(d, waiting)
+	local total = #d.all
+	local seen = OnModel(model.actor)
+	if total == 0 or (d.worn >= total and seen ~= 0) then return end
+	if model.wornTold ~= model.sig then
+		model.wornTold = model.sig
+		ns.Log("осмотр: модель %s (%s) — надето %d из %d, отказ %d%s, не прочитано %d, на модели %s",
+			target and target.name or "?", model.how or "?", d.worn, total, d.refused,
+			d.why and (" (" .. d.why .. ")") or "", waiting, seen and tostring(seen) or "?")
+	end
+	if model.how == "body" and d.pass == 1 and waiting == 0 and d.worn == 0 then
+		Plain("игра не надела предметы на своё тело", d.all)
+	end
+end
+
 -- Надеть присланное, когда модель загрузилась; что игра ещё не прочла — снова через WEAR_GAP.
 local function Wear(now)
 	local d, actor = model.dress, model.actor
@@ -216,13 +274,23 @@ local function Wear(now)
 			again[#again + 1] = e
 		elseif ok and reason == TRY_OK then
 			d.worn = d.worn + 1
+		else
+			d.refused = d.refused + 1
+			d.why = d.why or (ok and ("ответ " .. tostring(reason)) or tostring(reason))
 		end
 	end
+	-- Своё тело грузится одетым в своё и до этого не видно.
+	Call(actor, "SetAlpha", 1)
 	d.tries = d.tries + 1
 	if #again > 0 and d.tries < WEAR_TRIES then
 		d.list, d.next = again, now + WEAR_GAP
-	else
-		model.dress = nil
+		return
+	end
+	model.dress = nil
+	if d.pass == 1 then
+		-- Ещё раз всё: игра могла догрузить модель позже и одеть её в своё.
+		if model.how == "body" and #d.all > 0 then model.dress = Outfit(d.all, 2, now + WEAR_AGAIN) end
+		Dressed(d, #again)
 	end
 end
 
@@ -435,28 +503,32 @@ local function MyRace()
 	return ok and tonumber(id) or nil
 end
 
--- Загрузить модель в актёра. Как — "own" (свой персонаж в надетом), "body" (свой персонаж без
--- надетого, при другой расе — с расой из ответа) или "plain" (облик тела по номеру: без кожи) — или
+-- Загрузить модель в актёра. Как — "own" (свой персонаж в надетом), "body" (свой персонаж, при другой
+-- расе — с расой из ответа; его надетое снимает Wear) или "plain" (облик тела по номеру: без кожи) — или
 -- nil и почему не вышло.
 local function Load(actor, gear, own)
 	local ok, drawn
 	if own then
 		-- С лицом и причёской, в надетом; оружие в руках, облик без превращений.
+		Call(actor, "SetAlpha", 1)
 		ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, true, false, true)
 		if ok and drawn ~= false then return "own" end
 		return nil, ok and "игра не нарисовала своего персонажа" or tostring(drawn)
 	end
 	local why
 	if gear.race then
-		-- Раздетым: надевается присланное. Своя раса — без смены: так и лицо, и пол свои.
+		-- Одетым в своё, как игра перед примеркой: раздевается и одевается в присланное в Wear, а до
+		-- этого не виден. Своя раса — без смены: так и лицо, и пол свои.
+		Call(actor, "SetAlpha", 0)
 		if gear.race == MyRace() then
-			ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, false, false, true)
+			ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, true, false, true)
 		else
-			ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, false, false, true, false, gear.race)
+			ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, true, false, true, false, gear.race)
 		end
 		if ok and drawn ~= false then return "body" end
 		why = ok and ("игра не приняла расу " .. gear.race) or tostring(drawn)
 	end
+	Call(actor, "SetAlpha", 1)
 	if gear.display then
 		-- Без черт своего персонажа: чужая раса с его причёской может уронить игру.
 		ok, drawn = pcall(actor.SetModelByCreatureDisplayID, actor, gear.display, false)
@@ -485,7 +557,7 @@ local function Dress(st)
 	if not frame:IsVisible() then return true end
 	local sig = target.key .. "|" .. Codec.EncodeGear(gear)
 	if m.sig == sig then return not m.failed end
-	m.sig, m.failed = sig, nil
+	m.sig, m.failed, m.gear = sig, nil, gear
 	local actor = m.actor
 	Call(actor, "ClearModel")
 	local how, why = Load(actor, gear, own)
@@ -501,7 +573,7 @@ local function Dress(st)
 	Call(actor, "SetYaw", 0)
 	Call(actor, "Show")
 	m.at, m.loaded, m.box, m.busy = GetTime(), nil, nil, true
-	m.dress = not own and { list = Visible(gear), tries = 0, worn = 0, next = 0 } or nil
+	m.dress = not own and Outfit(Visible(gear), 1, 0) or nil
 	m.scene:Show()
 	Wake()
 	return true

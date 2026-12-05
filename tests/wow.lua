@@ -610,23 +610,33 @@ local function ModelScene(c, scene)
 	function scene.SetCameraPosition(self, x, y, z) self.camera.x, self.camera.y, self.camera.z = x, y, z end
 	function scene.SetCameraFieldOfView(self, fov) self.camera.fov = fov end
 	function scene.CreateActor()
-		local actor = { worn = {}, undressed = 0 }
+		local actor = { worn = {}, undressed = 0, alpha = 1 }
 		function actor.SetModelByCreatureDisplayID(a, id, own)
-			a.display, a.unit, a.own, a.worn = id, nil, own, {}
+			a.display, a.unit, a.own, a.worn, a.late = id, nil, own, {}, nil
 			return not (c.badDisplay and c.badDisplay[id])
 		end
-		-- autoDress — в надетом; race — чужая раса на своём персонаже (c.badRace = { [раса] = true } — игра
-		-- её не принимает).
+		-- autoDress — в надетом: на модели своё (worn.own), как в игре. Загруженный без него свой персонаж
+		-- на Forever остаётся голым: TryOn отвечает успехом, но ничего не надевает (проверено в игре). race —
+		-- чужая раса на своём персонаже (c.badRace = { [раса] = true } — игра её не принимает).
 		function actor.SetModelByUnit(a, unit, _, autoDress, _, _, _, race)
-			a.unit, a.display, a.worn, a.dressed, a.race = unit, nil, {}, autoDress, race
+			a.unit, a.display, a.dressed, a.race, a.late = unit, nil, autoDress, race, nil
+			a.worn = autoDress and { own = true } or {}
 			return not (race and c.badRace and c.badRace[race])
 		end
 		function actor.ClearModel(a) a.display, a.unit, a.worn, a.race = nil, nil, {}, nil end
-		function actor.IsLoaded() return not c.modelStuck end
+		-- c.lateDress — игра догружает свой персонаж после первого раздевания и снова одевает в своё.
+		function actor.IsLoaded(a)
+			if c.lateDress and a.unit and a.dressed and a.undressed > 0 and not a.late then
+				a.late = true
+				a.worn = { own = true }
+			end
+			return not c.modelStuck
+		end
 		function actor.Undress(a)
 			a.worn = {}
 			a.undressed = a.undressed + 1
 		end
+		-- c.tryLater = { [номер] = сколько раз «данные грузятся» }, c.tryRefuse = { [номер] = ответ }.
 		function actor.TryOn(a, link, hand)
 			local id = tonumber(tostring(link):match("^item:(%d+)$"))
 			local later = c.tryLater and c.tryLater[id]
@@ -634,8 +644,17 @@ local function ModelScene(c, scene)
 				c.tryLater[id] = later - 1
 				return 3
 			end
+			if c.tryRefuse and c.tryRefuse[id] then return c.tryRefuse[id] end
+			if a.unit and not a.dressed then return 0 end
 			a.worn[id] = hand or true
 			return 0
+		end
+		function actor.SetAlpha(a, alpha) a.alpha = alpha end
+		-- Что на модели: номер предмета вместо облика предмета.
+		function actor.GetItemTransmogInfoList(a)
+			local list = {}
+			for id in pairs(a.worn) do list[#list + 1] = { appearanceID = type(id) == "number" and id or 1 } end
+			return list
 		end
 		-- c.modelBox — рамка модели { x1, y1, z1, x2, y2, z2 } (пока грузится, её можно менять);
 		-- c.boxVectors — игра отдаёт её двумя векторами.

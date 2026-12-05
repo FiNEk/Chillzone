@@ -297,10 +297,11 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(p.model:IsShown(), "модель по расе из ответа")
 	T.eq(p.actor.unit, "player", "на своём персонаже: облик по номеру игра рисует без кожи")
 	T.eq(p.actor.race, 4, "раса Веры")
-	T.eq(p.actor.dressed, false, "без своего надетого")
+	T.eq(p.actor.dressed, true, "грузится одетым в своё, как в примерочной игры: без этого голый")
 	T.no(p.actor.display, "не облик по номеру")
 	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_BODY, 1, true), "подсказка: пол и лицо могут быть не её")
-	T.no(next(p.actor.worn), "предметы — когда модель загрузится")
+	T.ok(p.actor.worn.own, "предметы — когда модель загрузится")
+	T.eq(p.actor.alpha, 0, "в своём не виден")
 	-- Пока модель грузится, игра называет размеры неверно: камера идёт за ними, пока не уляжется.
 	c.K.modelBox = { -0.2, -0.2, 0.6, 0.2, 0.2, 1.2 }
 	Frames(w, p.model, 1)
@@ -312,12 +313,20 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(p.model.camera.z > 0.9 and p.model.camera.z < 1.1, "на середине роста: " .. tostring(p.model.camera.z))
 	T.ok(p.model.camera.x > near, "отъехала: модель выше")
 	T.eq(p.actor.undressed, 1, "сначала раздеть")
+	T.no(p.actor.worn.own, "своё снято")
+	T.eq(p.actor.alpha, 1, "раздет — виден")
 	T.eq(p.actor.worn[12640], true, "шлем")
 	T.eq(p.actor.worn[3104], "MAINHANDSLOT", "оружие — в правую руку")
 	T.no(p.actor.worn[4320], "плащ Вера скрыла")
 	T.no(p.actor.worn[2852], "грудь игра ещё не прочла")
 	Frames(w, p.model, 10)
 	T.eq(p.actor.worn[2852], true, "надета повтором")
+	-- Через WEAR_AGAIN всё надевается ещё раз; всё надето — журнал молчит.
+	T.eq(p.actor.undressed, 1)
+	Frames(w, p.model, 12)
+	T.eq(p.actor.undressed, 2, "ещё раз")
+	T.ok(p.actor.worn[12640] and p.actor.worn[2852] and p.actor.worn[3104], "на месте")
+	for _, line in ipairs(c.K.ns.db.log) do T.no(line:find("осмотр", 1, true), line) end
 	-- Улеглась — камера стоит: качание в покое её не трогает.
 	c.K.modelBox = { -0.3, -0.5, 0.01, 0.3, 0.5, 2.01 }
 	local z = p.model.camera.z
@@ -435,9 +444,67 @@ T.test("inspect pane: своя раса — свой персонаж без с�
 	T.ok(p.model:IsShown(), "модель")
 	T.eq(p.actor.unit, "player")
 	T.no(p.actor.race, "раса та же — без смены: лицо и пол свои")
-	T.eq(p.actor.dressed, false, "раздет под присланное")
+	T.eq(p.actor.dressed, true, "в своём, потом раздет")
 	Frames(w, p.model, 1)
 	T.ok(p.model.camera.z > 0.9 and p.model.camera.z < 1.1, "рамка из векторов: " .. tostring(p.model.camera.z))
+	T.no(p.actor.worn.own)
+	NoErrors(c.K, "Карл")
+end)
+
+T.test("inspect pane: игра одела модель в своё позже — второе одевание снимает", function()
+	local w, c = Build()
+	c.K.ns.UI.Toggle("groups")
+	local p = c.K.ns.InspectPane.frames
+	c.K.lateDress = true
+	c.K.ns.InspectPane.Open("Вера Верная")
+	w:Run(5)
+	Frames(w, p.model, 2)
+	T.ok(p.actor.worn.own, "игра догрузила и одела в своё")
+	T.no(p.actor.worn[12640])
+	Frames(w, p.model, 15)
+	T.no(p.actor.worn.own, "второе одевание сняло своё")
+	T.eq(p.actor.worn[12640], true, "присланное на месте")
+	T.eq(p.actor.undressed, 2)
+	NoErrors(c.K, "Карл")
+end)
+
+T.test("inspect pane: на своё тело игра не надевает — облик в присланном и строка в журнале", function()
+	local w, c = Build()
+	local L = c.K.ns.L
+	c.K.ns.UI.Toggle("groups")
+	local p = c.K.ns.InspectPane.frames
+	local function Logged(text)
+		local n = 0
+		for _, line in ipairs(c.K.ns.db.log) do
+			if line:find("модель Вера Верная", 1, true) and line:find(text, 1, true) then n = n + 1 end
+		end
+		return n
+	end
+	-- Отказ на все предметы: на своём теле ничего, облик Веры хоть в присланном.
+	c.K.tryRefuse = { [12640] = 2, [2852] = 2, [2854] = 2, [3104] = 2 }
+	c.K.ns.InspectPane.Open("Вера Верная")
+	w:Run(5)
+	Frames(w, p.model, 2)
+	T.eq(Logged("надето 0 из 4, отказ 4 (ответ 2)"), 1, "в журнале — сколько надето и почему")
+	T.eq(p.actor.display, 56, "облик Веры")
+	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_PLAIN, 1, true))
+	T.eq(Logged("облик без кожи: игра не надела предметы на своё тело"), 1)
+	-- На облике игра тоже отказывает: облик остаётся, ещё строка не пишется — одна на снаряжение.
+	Frames(w, p.model, 40)
+	T.eq(p.actor.display, 56)
+	T.eq(Logged("надето 0 из 4"), 1)
+	T.ok(p.model:IsShown())
+	T.no(p.model:GetScript("OnUpdate"), "работы нет")
+	-- Часть предметов игра не надела: строка, но своё тело остаётся.
+	c.K.tryRefuse = { [2852] = 2 }
+	c.V.gear = { [1] = 12640, [5] = 2852, [16] = 3104, [2] = 7 }
+	w:Run(c.K.ns.Config.INSPECT_SERVE_GAP)
+	p.frame.ask:Click()
+	w:Run(5)
+	Frames(w, p.model, 2)
+	T.eq(p.actor.unit, "player", "своё тело")
+	T.no(p.actor.display)
+	T.eq(Logged("надето 2 из 3, отказ 1"), 1)
 	NoErrors(c.K, "Карл")
 end)
 
