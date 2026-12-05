@@ -76,13 +76,15 @@
 --         Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
 -- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
 --         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
---         EL~class~level~ilvl~slot:item,...[~display~hide]
+--         EL~class~level~ilvl~slot:item,...[~display~hide[~race~sex]]
 --                                     ответ: класс и уровень ответившего, средний уровень надетых
 --                                     предметов (0 — неизвестен) и надетое по ячейкам игры 1-19 по
 --                                     возрастанию: номер ячейки и номер предмета, без чар и суффиксов;
---                                     display — номер облика тела (C_PlayerInfo.GetNativeDisplayID): по
---                                     нему зритель рисует модель, нет его — модели нет; hide — H, если
---                                     шлем скрыт, C — плащ (ShowingHelm, ShowingCloak).
+--                                     display — номер облика тела (C_PlayerInfo.GetNativeDisplayID, 0 —
+--                                     неизвестен); hide — H, если шлем скрыт, C — плащ (ShowingHelm,
+--                                     ShowingCloak); race — номер расы игры (UnitRace), sex — пол (UnitSex:
+--                                     2 — мужской, 3 — женский, 0 — неизвестен). По расе и облику зритель
+--                                     рисует модель, нет обоих — модели нет.
 --                                     Поля после предметов не мешают: их добавят следующие версии.
 -- Мастера: W1~C~st~guild~class~level~profs~note · W1~X~st~guild (карточка снята)   (после 0.14.2)
 --           st     серверное время последней правки карточки, десятичное
@@ -845,9 +847,10 @@ function Codec.DecodeGearQuery(s)
 end
 
 Codec.GEAR_DISPLAY_MAX = 9999999 -- номер облика тела: до семи цифр
+Codec.GEAR_RACE_MAX = 99 -- номер расы игры: до двух цифр
 
--- g: { class, level, ilvl, items = { [ячейка] = номер предмета }, display, hideHelm, hideCloak }. Пустые
--- и неверные ячейки не пишутся. Все 19 ячеек с семизначными номерами и облик — 233 байта.
+-- g: { class, level, ilvl, items = { [ячейка] = номер предмета }, display, hideHelm, hideCloak, race, sex }.
+-- Пустые и неверные ячейки не пишутся. Все 19 ячеек с семизначными номерами, облик и раса — 238 байт.
 function Codec.EncodeGear(g)
 	local items = {}
 	for slot = 1, Codec.GEAR_SLOTS do
@@ -856,16 +859,19 @@ function Codec.EncodeGear(g)
 			items[#items + 1] = slot .. ":" .. item
 		end
 	end
-	local display = tonumber(g.display)
+	local display, race = tonumber(g.display), tonumber(g.race)
+	if not (display and display >= 1 and display <= Codec.GEAR_DISPLAY_MAX and display == floor(display)) then display = nil end
+	if not (race and race >= 1 and race <= Codec.GEAR_RACE_MAX and race == floor(race)) then race = nil end
 	local tail = ""
-	if display and display >= 1 and display <= Codec.GEAR_DISPLAY_MAX and display == floor(display) then
-		tail = ("~%d~%s%s"):format(display, g.hideHelm and "H" or "", g.hideCloak and "C" or "")
+	if display or race then
+		tail = ("~%d~%s%s"):format(display or 0, g.hideHelm and "H" or "", g.hideCloak and "C" or "")
 	end
+	if race then tail = tail .. ("~%d~%d"):format(race, (g.sex == 2 or g.sex == 3) and g.sex or 0) end
 	return ("EL~%s~%d~%d~%s"):format(classCode(g.class), bounded(g.level, 0, 255), ilvlOf(g.ilvl), concat(items, ",")) .. tail
 end
 
--- { class, level, ilvl, items = { [ячейка] = номер }, display, hideHelm, hideCloak } или nil; ilvl и
--- display нет, если они неизвестны. Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают
+-- { class, level, ilvl, items = { [ячейка] = номер }, display, hideHelm, hideCloak, race, sex } или nil;
+-- ilvl, display, race и sex нет, если они неизвестны. Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают
 -- весь ответ.
 function Codec.DecodeGear(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
@@ -879,13 +885,17 @@ function Codec.DecodeGear(s)
 		items[slot] = item
 	end
 	ilvl = tonumber(ilvl)
-	local display, hide = s:match("^~(%d%d?%d?%d?%d?%d?%d?)~([HC]*)", after)
-	display = tonumber(display)
-	if not display or display < 1 then display, hide = nil, "" end
+	local display, hide, rest = s:match("^~(%d%d?%d?%d?%d?%d?%d?)~([HC]*)()", after)
+	local race, sex
+	if display then race, sex = s:match("^~(%d%d?)~([023])", rest) end
+	display, race, sex = tonumber(display), tonumber(race), tonumber(sex)
+	if not display or display < 1 then display = nil end
+	if not race or race < 1 then race, sex = nil, nil end
+	hide = hide or ""
 	return {
 		class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items,
 		display = display, hideHelm = hide:find("H", 1, true) and true or nil,
-		hideCloak = hide:find("C", 1, true) and true or nil,
+		hideCloak = hide:find("C", 1, true) and true or nil, race = race, sex = sex ~= 0 and sex or nil,
 	}
 end
 

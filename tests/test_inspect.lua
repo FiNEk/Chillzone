@@ -18,7 +18,8 @@ local function Build()
 	c.K = w:Client({ first = "Карл", surname = "Великий", guild = "Чиллзон", rank = 0, class = "PALADIN", level = 60, ilvl = 61,
 		gear = { [1] = 12640, [16] = 3104 } })
 	c.V = w:Client({ first = "Вера", surname = "Верная", guild = "Чиллзон Север", rank = 0, class = "DRUID", level = 22, ilvl = 52,
-		gear = { [1] = 12640, [5] = 2852, [7] = 2854, [15] = 4320, [16] = 3104 }, display = 56, hideCloak = true })
+		gear = { [1] = 12640, [5] = 2852, [7] = 2854, [15] = 4320, [16] = 3104 }, display = 56, hideCloak = true,
+		race = 4, sex = 3 })
 	c.B = w:Client({ first = "Борис", surname = "Быстрый", guild = "Чиллзон Север", rank = 1, class = "PRIEST", level = 21 })
 	c.X = w:Client({ first = "Хитрый", surname = "Чужак", guild = "Чужаки", rank = 0, class = "ROGUE", level = 30 })
 	w:Run(30)
@@ -94,9 +95,21 @@ T.test("inspect codec: просьба и ответ читаются обрат�
 	T.eq(Codec.EncodeGear({ class = "DRUID", level = 22, items = {}, display = 0, hideHelm = true }), "EL~DR~22~0~", "облик 0")
 	T.eq(Codec.EncodeGear({ class = "DRUID", level = 22, items = {}, display = 10000000 }), "EL~DR~22~0~", "облик длиннее семи цифр")
 	T.eq(Codec.EncodeGear({ class = "DRUID", level = 22, items = {}, display = 4.5 }), "EL~DR~22~0~", "облик не целый")
-	T.same(Codec.DecodeGear("EL~DR~22~0~1:5~0~H"), { class = "DRUID", level = 22, items = { [1] = 5 } }, "облик 0")
+	T.same(Codec.DecodeGear("EL~DR~22~0~1:5~0~H"), { class = "DRUID", level = 22, items = { [1] = 5 }, hideHelm = true }, "облик 0")
 	T.same(Codec.DecodeGear("EL~DR~22~0~1:5~56~H~новое"), { class = "DRUID", level = 22, items = { [1] = 5 }, display = 56,
 		hideHelm = true }, "поля после облика не мешают")
+	-- Раса и пол — после облика; без облика он нулевой, пол бывает неизвестен.
+	msg = Codec.EncodeGear({ class = "DRUID", level = 22, items = { [1] = 12640 }, display = 56, race = 4, sex = 3 })
+	T.eq(msg, "EL~DR~22~0~1:12640~56~~4~3")
+	T.same(Codec.DecodeGear(msg), { class = "DRUID", level = 22, items = { [1] = 12640 }, display = 56, race = 4, sex = 3 })
+	msg = Codec.EncodeGear({ class = "MAGE", level = 13, items = {}, race = 7, hideCloak = true })
+	T.eq(msg, "EL~MA~13~0~~0~C~7~0", "без облика и пола")
+	T.same(Codec.DecodeGear(msg), { class = "MAGE", level = 13, items = {}, race = 7, hideCloak = true })
+	T.eq(Codec.EncodeGear({ class = "MAGE", level = 13, items = {}, race = 100, sex = 2 }), "EL~MA~13~0~", "раса длиннее двух цифр")
+	T.eq(Codec.EncodeGear({ class = "MAGE", level = 13, items = {}, display = 49, sex = 2 }), "EL~MA~13~0~~49~", "пол без расы")
+	T.same(Codec.DecodeGear("EL~MA~13~0~~49~~1~5"), { class = "MAGE", level = 13, items = {}, display = 49 }, "неверный пол")
+	T.same(Codec.DecodeGear("EL~MA~13~0~~49~~1~2~новое"), { class = "MAGE", level = 13, items = {}, display = 49, race = 1, sex = 2 },
+		"поля после пола не мешают")
 	-- Неверные ячейки и номера не пишутся.
 	T.eq(Codec.EncodeGear({ class = "MAGE", level = 5, items = { [0] = 5, [20] = 7, [3] = 0, [4] = 1.5, [2] = 10000000, [9] = 77 } }),
 		"EL~MA~5~0~9:77")
@@ -107,9 +120,10 @@ T.test("inspect codec: все 19 ячеек умещаются, испорчен
 	local items = {}
 	for slot = 1, Codec.GEAR_SLOTS do items[slot] = 9999990 + (slot % 10) end
 	local msg = Codec.EncodeGear({ class = "DEATHKNIGHT", level = 255, ilvl = 999, items = items, display = Codec.GEAR_DISPLAY_MAX,
-		hideHelm = true, hideCloak = true })
+		hideHelm = true, hideCloak = true, race = Codec.GEAR_RACE_MAX, sex = 3 })
 	T.ok(#msg <= 255, "длина " .. #msg)
 	T.eq(Codec.DecodeGear(msg).display, Codec.GEAR_DISPLAY_MAX)
+	T.eq(Codec.DecodeGear(msg).race, Codec.GEAR_RACE_MAX)
 	T.same(Codec.DecodeGear(msg).items, items)
 	-- Поля следующих версий после предметов ответ не ломают.
 	T.same(Codec.DecodeGear("EL~WA~60~58~1:100~новое поле").items, { [1] = 100 })
@@ -154,7 +168,8 @@ T.test("inspect: снаряжение игрока другой гильдии �
 	local st = I.Get("Вера Верная")
 	T.eq(st.state, "ok")
 	T.same(st.gear, { class = "DRUID", level = 22, ilvl = 52,
-		items = { [1] = 12640, [5] = 2852, [7] = 2854, [15] = 4320, [16] = 3104 }, display = 56, hideCloak = true })
+		items = { [1] = 12640, [5] = 2852, [7] = 2854, [15] = 4320, [16] = 3104 }, display = 56, hideCloak = true,
+		race = 4, sex = 3 })
 	T.eq(#Sent(w, "EQ", from), 1, "одна просьба")
 	T.eq(#Sent(w, "EL", from), 1, "один ответ")
 	for _, e in ipairs(Sent(w, "EL", from)) do T.eq(e.dist, "WHISPER") end
@@ -177,7 +192,7 @@ T.test("inspect: снаряжение игрока другой гильдии �
 	from = #w.log + 1
 	st = c.K.ns.Inspect.Get("Карл Великий")
 	T.eq(st.state, "self")
-	T.same(st.gear, { class = "PALADIN", level = 60, ilvl = 61, items = { [1] = 12640, [16] = 3104 }, display = 49 })
+	T.same(st.gear, { class = "PALADIN", level = 60, ilvl = 61, items = { [1] = 12640, [16] = 3104 }, display = 49, race = 1, sex = 2 })
 	T.ok(c.K.ns.Inspect.Ask("Карл Великий"))
 	T.eq(#Sent(w, "EQ", from), 0)
 	for name, cl in pairs(c) do NoErrors(cl, name) end
@@ -279,13 +294,23 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.no(p.model:IsShown(), "пока ждём, модели нет")
 	w:Run(5)
 	T.eq(p.frame.ilvl.text:GetText(), L.GROUPS_ILVL:format(52))
-	T.ok(p.model:IsShown(), "модель по облику из ответа")
-	T.eq(p.actor.display, 56, "облик Веры")
-	T.eq(p.actor.own, false, "без черт своего персонажа")
+	T.ok(p.model:IsShown(), "модель по расе из ответа")
+	T.eq(p.actor.unit, "player", "на своём персонаже: облик по номеру игра рисует без кожи")
+	T.eq(p.actor.race, 4, "раса Веры")
+	T.eq(p.actor.dressed, false, "без своего надетого")
+	T.no(p.actor.display, "не облик по номеру")
+	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_BODY, 1, true), "подсказка: пол и лицо могут быть не её")
 	T.no(next(p.actor.worn), "предметы — когда модель загрузится")
+	-- Пока модель грузится, игра называет размеры неверно: камера идёт за ними, пока не уляжется.
+	c.K.modelBox = { -0.2, -0.2, 0.6, 0.2, 0.2, 1.2 }
 	Frames(w, p.model, 1)
 	T.ok(p.model.camera.x and p.model.camera.x > 0, "камера перед моделью")
+	T.ok(math.abs(p.model.camera.z - 0.9) < 0.01, "середина неполной рамки: " .. tostring(p.model.camera.z))
+	local near = p.model.camera.x
+	c.K.modelBox = { -0.3, -0.5, 0, 0.3, 0.5, 2 }
+	Frames(w, p.model, 1)
 	T.ok(p.model.camera.z > 0.9 and p.model.camera.z < 1.1, "на середине роста: " .. tostring(p.model.camera.z))
+	T.ok(p.model.camera.x > near, "отъехала: модель выше")
 	T.eq(p.actor.undressed, 1, "сначала раздеть")
 	T.eq(p.actor.worn[12640], true, "шлем")
 	T.eq(p.actor.worn[3104], "MAINHANDSLOT", "оружие — в правую руку")
@@ -293,6 +318,12 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.no(p.actor.worn[2852], "грудь игра ещё не прочла")
 	Frames(w, p.model, 10)
 	T.eq(p.actor.worn[2852], true, "надета повтором")
+	-- Улеглась — камера стоит: качание в покое её не трогает.
+	c.K.modelBox = { -0.3, -0.5, 0.01, 0.3, 0.5, 2.01 }
+	local z = p.model.camera.z
+	Frames(w, p.model, 1)
+	T.eq(p.model.camera.z, z, "мелкая перемена — камера на месте")
+	Frames(w, p.model, 30)
 	T.no(p.model:GetScript("OnUpdate"), "работы нет — кадров нет")
 	-- Поворот мышью.
 	c.K.env.GetCursorPosition = function() return 100, 0 end
@@ -325,8 +356,8 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(f.own:IsShown())
 	T.no(c.K.ns.InspectPane.Target())
 
-	-- Заявка Бориса: значок осмотра в строке заявки. Его игра не называет облик — модели нет.
-	c.B.env.C_PlayerInfo = nil
+	-- Заявка Бориса: значок осмотра в строке заявки. Его игра не называет ни облик, ни расу — модели нет.
+	c.B.env.C_PlayerInfo, c.B.env.UnitRace = nil, nil
 	T.ok(c.B.ns.Groups.Apply(c.B.ns.Util.Key("Карл Великий"), { t = 0, h = 1, d = 0 }, ""))
 	w:Run(5)
 	local applicant
@@ -340,7 +371,7 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(p.frame.info:GetText():find("Чиллзон Север", 1, true), "гильдия из заявки: " .. p.frame.info:GetText())
 	w:Run(5)
 	T.eq(p.frame.ilvl.text:GetText(), "", "уровень предметов Бориса неизвестен")
-	T.no(p.model:IsShown(), "без облика модели нет")
+	T.no(p.model:IsShown(), "без облика и расы модели нет")
 	-- Щелчок по строке заявки — тоже осмотр, Shift+щелчок — шёпот.
 	p.frame.close:Click()
 	applicant:Click()
@@ -372,6 +403,9 @@ T.test("inspect pane: щелчок по своему ilvl — своё снар�
 	T.eq(p.frame.status:GetText(), L.INSPECT_SELF)
 	T.ok(p.model:IsShown(), "своя модель")
 	T.eq(p.actor.unit, "player", "сам персонаж, с его лицом")
+	T.eq(p.actor.dressed, true, "в надетом")
+	T.no(p.actor.race, "своей расы")
+	T.ok(Tip(c.V, p.model):find(L.INSPECT_MODEL_OWN, 1, true))
 	Frames(w, p.model, 2)
 	T.eq(p.actor.undressed, 0, "своего не раздевают")
 	T.no(p.frame.ask:IsShown(), "своё не переспрашивают")
@@ -391,29 +425,56 @@ T.test("inspect pane: щелчок по своему ilvl — своё снар�
 	NoErrors(c.V, "Вера")
 end)
 
+T.test("inspect pane: своя раса — свой персонаж без смены расы, рамка векторами", function()
+	local w, c = Build()
+	c.K.ns.UI.Toggle("groups")
+	local p = c.K.ns.InspectPane.frames
+	c.K.boxVectors = true
+	c.K.ns.InspectPane.Open("Арагорн Светлый")
+	w:Run(5)
+	T.ok(p.model:IsShown(), "модель")
+	T.eq(p.actor.unit, "player")
+	T.no(p.actor.race, "раса та же — без смены: лицо и пол свои")
+	T.eq(p.actor.dressed, false, "раздет под присланное")
+	Frames(w, p.model, 1)
+	T.ok(p.model.camera.z > 0.9 and p.model.camera.z < 1.1, "рамка из векторов: " .. tostring(p.model.camera.z))
+	NoErrors(c.K, "Карл")
+end)
+
 T.test("inspect pane: модель не нарисовалась — кукла без неё и строка в журнале", function()
 	local w, c = Build()
 	local L = c.K.ns.L
 	c.K.ns.UI.Toggle("groups")
 	local p = c.K.ns.InspectPane.frames
-	-- Игра не принимает облик.
-	c.K.badDisplay = { [56] = true }
+	local function Logged(text, what)
+		local n = 0
+		for _, line in ipairs(c.K.ns.db.log) do
+			if line:find(what or "модель Вера Верная не нарисована", 1, true) and line:find(text, 1, true) then n = n + 1 end
+		end
+		return n
+	end
+	-- Игра не принимает ни расу Веры, ни её облик: модели нет, в журнале — почему.
+	c.K.badRace, c.K.badDisplay = { [4] = true }, { [56] = true }
 	c.K.ns.InspectPane.Open("Вера Верная")
 	w:Run(5)
 	T.eq(p.frame.ilvl.text:GetText(), L.GROUPS_ILVL:format(52), "кукла на месте")
 	T.no(p.model:IsShown(), "модели нет")
-	local function Logged(text)
-		local n = 0
-		for _, line in ipairs(c.K.ns.db.log) do
-			if line:find("модель Вера Верная не нарисована", 1, true) and line:find(text, 1, true) then n = n + 1 end
-		end
-		return n
-	end
 	T.eq(Logged("облик 56"), 1, "в журнале — облик")
 	c.K.ns.InspectPane.Render()
 	T.eq(Logged("облик 56"), 1, "одна строка на снаряжение")
+	-- Облик принимает: он по номеру, без кожи, и строка в журнале.
+	c.K.badDisplay = nil
+	c.V.gear = { [1] = 12640, [5] = 2852 }
+	w:Run(c.K.ns.Config.INSPECT_SERVE_GAP)
+	p.frame.ask:Click()
+	w:Run(5)
+	T.ok(p.model:IsShown(), "облик по номеру")
+	T.eq(p.actor.display, 56, "облик Веры")
+	T.eq(p.actor.own, false, "без черт своего персонажа")
+	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_PLAIN, 1, true), "подсказка: без кожи")
+	T.eq(Logged("расу 4", "модель Вера Верная — облик без кожи"), 1, "в журнале — почему без кожи")
 	-- Модель не загружается: через пять секунд её нет.
-	c.K.badDisplay, c.K.modelStuck = nil, true
+	c.K.badRace, c.K.badDisplay, c.K.modelStuck = nil, nil, true
 	c.V.gear = { [1] = 12640 }
 	w:Run(c.K.ns.Config.INSPECT_SERVE_GAP)
 	p.frame.ask:Click()

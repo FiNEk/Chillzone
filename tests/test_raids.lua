@@ -571,13 +571,38 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.eq(row.detail:GetText(), "1/10")
 	local tip = Tip(c.V, row)
 	T.ok(tip:find("с зельями огня", 1, true))
-	T.ok(tip:find(L.GROUPS_TIP_INSPECT, 1, true))
+	T.ok(tip:find(L.RAIDS_TIP_CARD, 1, true), "щелчок — подробности")
 	T.ok(tip:find(L.GROUPS_TIP_WHISPER, 1, true))
-	row:Click()
-	T.eq(c.V.ns.InspectPane.Target().name, "Карл Великий", "щелчок по чужому рейду — снаряжение автора")
-	c.V.ns.InspectPane.frames.frame.close:Click()
-	-- «Подхожу» скрывает рейд, куда не пускает уровень; «Рейды» оставляет только рейды.
+	-- Щелчок по чужому рейду — подробности на месте правой панели.
 	local fv = c.V.ns.GroupsPane.frames
+	local card = c.V.ns.RaidsPane.frames.card
+	row:Click()
+	T.ok(fv.raids:IsShown(), "подробности рейда")
+	T.ok(card:IsShown())
+	T.no(fv.idle:IsShown(), "своя панель под ними")
+	T.eq(card.title:GetText(), "Логово Ониксии")
+	T.ok(card.when:GetText():find(c.V.ns.Views.RaidWhen(mine.start), 1, true))
+	T.ok(card.author.text:GetText():find("Карл Великий", 1, true))
+	T.ok(card.size:GetText():find(L.RAIDS_TIP_SIZE:format(1, 10), 1, true))
+	T.ok(card.req:GetText():find("|cffff9933" .. L.GROUPS_TIP_MIN:format(60), 1, true), "не дотягиваю — оранжевым")
+	T.ok(card.note:GetText():find("с зельями огня", 1, true))
+	T.ok(card.status:GetText():find(L.GROUPS_NEED_LEVEL:format(60), 1, true), "почему записаться нельзя")
+	T.eq(card.act.enabled, false, "записаться нельзя")
+	T.no(card.roles[1]:IsShown(), "роли — только когда можно записаться")
+	-- Щелчок по собирающему — его снаряжение; закрыли куклу — снова подробности.
+	card.author:Click()
+	T.eq(c.V.ns.InspectPane.Target().name, "Карл Великий", "снаряжение собирающего")
+	c.V.ns.InspectPane.frames.frame.close:Click()
+	T.ok(card:IsShown(), "закрыли куклу — снова подробности")
+	-- Shift+щелчок по строке — шёпот, подробности на месте.
+	c.V.shift = true
+	row:Click()
+	c.V.shift = false
+	T.eq(c.V.tells[#c.V.tells], "Карл Великий")
+	card.close:Click()
+	T.no(fv.raids:IsShown(), "закрыли — своя панель")
+	T.ok(fv.idle:IsShown())
+	-- «Подхожу» скрывает рейд, куда не пускает уровень; «Рейды» оставляет только рейды.
 	fv.only[2]:Click()
 	T.no(RaidRow(c.V, c.K, "Логово Ониксии"), "Подхожу")
 	fv.only[2]:Click()
@@ -765,6 +790,64 @@ T.test("raids signup: запись ждёт решения, автор прин�
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
+T.test("raids pane: подробности чужого рейда — роли, запись, решение автора и выписка", function()
+	local w, c = Build()
+	local L = c.K.ns.L
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K, { cap = 10, need = { t = 2, h = 2, d = 5 }, min = 0, note = "" }))
+	w:Run(30)
+	c.V.ns.UI.Toggle("groups")
+	local fv = c.V.ns.GroupsPane.frames
+	local card = c.V.ns.RaidsPane.frames.card
+	RaidRow(c.V, c.K):Click()
+	T.ok(card:IsShown(), "щелчок по рейду — подробности")
+	T.eq(card.title:GetText(), "Огненные Недра")
+	T.ok(card.size:GetText():find(L.RAIDS_TIP_SIZE:format(1, 10), 1, true))
+	T.ok(card.size:GetText():find(L.RAIDS_CARD_NEED, 1, true), "кого ищут")
+	T.ok(card.req:GetText():find(L.RAIDS_CARD_ANY_LEVEL, 1, true), "уровень не важен")
+	T.no(card.note:IsShown(), "без примечания — без строки")
+	T.no(card.signup:IsShown())
+	T.no(card.status:IsShown(), "записаться можно — пояснения нет")
+	T.eq(card.act:GetText(), L.GROUPS_APPLY)
+	T.ok(card.act.enabled ~= false)
+	-- Роли — те же, что «Мои роли» на панели «Групп»: отмеченная светится и там, и тут.
+	T.ok(card.rolesLabel:IsShown())
+	for _, chip in ipairs(card.roles) do T.ok(chip:IsShown()) end
+	T.no(card.roles[2].on:IsShown())
+	card.act:Click()
+	T.eq(c.V:Saw(L.GROUPS_WHY_ROLES), 1, "без ролей запись не уходит")
+	T.eq(card.roles[2].role, "h")
+	card.roles[2]:Click()
+	T.ok(card.roles[2].on:IsShown(), "лекарь отмечен")
+	T.eq(c.V.ns.Groups.MyRoles().h, 1)
+	card.act:Click()
+	w:Run(10)
+	-- Запись ушла: подробности говорят, что она ждёт решения, кнопка — «Выписаться».
+	T.eq(#R.Signups(id), 1)
+	T.ok(card:IsShown(), "подробности на месте")
+	T.ok(card.signup:GetText():find(L.RAIDS_TIP_SIGNUP:format(L.RAIDS_YOU_PENDING), 1, true))
+	T.eq(card.why:GetText(), L.RAIDS_TIP_PENDING)
+	T.no(card.rolesLabel:IsShown(), "записалась — роли не нужны")
+	T.no(card.roles[1]:IsShown())
+	T.eq(card.act:GetText(), L.GROUPS_LEAVE)
+	-- Автор принял: «вы в составе» с ролью.
+	T.ok(R.Accept(id, Key(c.V)))
+	w:Run(5)
+	T.ok(card.signup:GetText():find(L.RAIDS_YOU_IN, 1, true), "принята")
+	-- Выписка из подробностей.
+	card.act:Click()
+	w:Run(10)
+	T.eq(#R.Signups(id), 0)
+	T.no(card.signup:IsShown())
+	T.eq(card.act:GetText(), L.GROUPS_APPLY)
+	-- Рейд отменён — подробности закрываются сами.
+	T.ok(R.Cancel(id))
+	w:Run(30)
+	T.no(fv.raids:IsShown(), "отменённого рейда нет — своя панель")
+	T.ok(fv.idle:IsShown())
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
 T.test("raids signup: автор не в игре — запись ждёт его повтора", function()
 	local w, c = Build()
 	local L = c.K.ns.L
@@ -855,7 +938,46 @@ T.test("raids signup: мест нет, отклонить, закрыть зап
 	c.K.shift = false
 	T.no(c.K.ns.InspectPane.Target())
 	T.eq(c.K.tells[#c.K.tells], "Вера Верная", "Shift+щелчок — шёпот")
-	vera.accept.d:Click()
+	-- Правый щелчок — меню со всеми действиями; повторный закрывает.
+	local function Items()
+		local out = {}
+		for _, b in ipairs(c.K.ns.GroupsPane.Menu().items) do
+			if b:IsShown() then out[#out + 1] = b end
+		end
+		return out
+	end
+	local function Texts()
+		local out = {}
+		for _, b in ipairs(Items()) do out[#out + 1] = b.text:GetText() end
+		return out
+	end
+	local function Pick(text)
+		for _, b in ipairs(Items()) do
+			if b.text:GetText() == text then return b end
+		end
+	end
+	T.ok(tip:find(L.GROUPS_TIP_MENU, 1, true), "подсказка про меню")
+	vera:Click("RightButton")
+	local menu = c.K.ns.GroupsPane.Menu()
+	T.ok(menu:IsShown(), "меню открыто")
+	T.ok(menu.title:GetText():find("Вера Верная", 1, true))
+	T.same(Texts(), { L.RAIDS_ACCEPT_AS:format(L.GROUPS_ROLE_D_CAP), L.RAIDS_DECLINE, L.RAIDS_BAN, L.MENU_INVITE,
+		L.MENU_INSPECT, L.MENU_WHISPER })
+	T.no(c.K.ns.InspectPane.Target(), "правый щелчок не осматривает")
+	vera:Click("RightButton")
+	T.no(menu:IsShown(), "повторный правый щелчок закрывает")
+	vera:Click("RightButton")
+	Pick(L.MENU_INSPECT):Click()
+	T.no(menu:IsShown(), "пункт закрывает меню")
+	T.eq(c.K.ns.InspectPane.Target().name, "Вера Верная", "снаряжение из меню")
+	c.K.ns.InspectPane.frames.frame.close:Click()
+	vera:Click("RightButton")
+	Pick(L.RAIDS_ACCEPT_AS:format(L.GROUPS_ROLE_D_CAP)):Click()
+	T.eq(R.Size(id), 2, "принята из меню")
+	vera = Player(c.K, "Вера Верная")
+	vera:Click("RightButton")
+	T.same(Texts(), { L.RAIDS_REMOVE, L.RAIDS_BAN, L.MENU_INVITE, L.MENU_INSPECT, L.MENU_WHISPER }, "у принятой")
+	menu:Hide()
 	T.eq(R.Size(id), 2)
 	T.eq(rp.headers[2].text:GetText(), L.RAIDS_ROSTER_HEADER:format(2, 2))
 	T.ok(rp.headers[2].call:IsShown())
@@ -915,7 +1037,9 @@ T.test("raids signup: мест нет, отклонить, закрыть зап
 	vera = Player(c.K, "Вера Верная")
 	T.eq(vera.it.kind, "banned")
 	T.ok(vera.unban:IsShown())
-	vera.unban:Click()
+	vera:Click("RightButton")
+	T.same(Texts(), { L.RAIDS_MENU_UNBAN, L.MENU_INSPECT, L.MENU_WHISPER }, "у закрытой — вернуть запись")
+	Pick(L.RAIDS_MENU_UNBAN):Click()
 	w:Run(5)
 	T.eq(#R.Banned(id), 0)
 	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "declined", "запись снова открыта")

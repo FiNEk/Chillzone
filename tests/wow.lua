@@ -570,7 +570,8 @@ local function NewFrame(c, name)
 	function methods.GetTexture(self) return rawget(self, "texture") end
 	function methods.GetText(self) return self.text end
 	function methods.GetStringHeight(self) return 14 * (1 + select(2, self.text:gsub("\n", ""))) end
-	function methods.Click(self) if self.scripts.OnClick then self.scripts.OnClick(self) end end
+	-- Щелчок кнопкой button (по умолчанию левой).
+	function methods.Click(self, button) if self.scripts.OnClick then self.scripts.OnClick(self, button or "LeftButton") end end
 	function methods.Insert(self, t) self.text = self.text .. (t or "") end
 	function methods.SetFocus(self)
 		local previous = c.focus
@@ -614,11 +615,13 @@ local function ModelScene(c, scene)
 			a.display, a.unit, a.own, a.worn = id, nil, own, {}
 			return not (c.badDisplay and c.badDisplay[id])
 		end
-		function actor.SetModelByUnit(a, unit)
-			a.unit, a.display, a.worn = unit, nil, {}
-			return true
+		-- autoDress — в надетом; race — чужая раса на своём персонаже (c.badRace = { [раса] = true } — игра
+		-- её не принимает).
+		function actor.SetModelByUnit(a, unit, _, autoDress, _, _, _, race)
+			a.unit, a.display, a.worn, a.dressed, a.race = unit, nil, {}, autoDress, race
+			return not (race and c.badRace and c.badRace[race])
 		end
-		function actor.ClearModel(a) a.display, a.unit, a.worn = nil, nil, {} end
+		function actor.ClearModel(a) a.display, a.unit, a.worn, a.race = nil, nil, {}, nil end
 		function actor.IsLoaded() return not c.modelStuck end
 		function actor.Undress(a)
 			a.worn = {}
@@ -634,7 +637,13 @@ local function ModelScene(c, scene)
 			a.worn[id] = hand or true
 			return 0
 		end
-		function actor.GetActiveBoundingBox() return -0.3, -0.5, 0, 0.3, 0.5, 2 end
+		-- c.modelBox — рамка модели { x1, y1, z1, x2, y2, z2 } (пока грузится, её можно менять);
+		-- c.boxVectors — игра отдаёт её двумя векторами.
+		function actor.GetActiveBoundingBox()
+			local b = c.modelBox or { -0.3, -0.5, 0, 0.3, 0.5, 2 }
+			if c.boxVectors then return { x = b[1], y = b[2], z = b[3] }, { x = b[4], y = b[5], z = b[6] } end
+			return b[1], b[2], b[3], b[4], b[5], b[6]
+		end
 		function actor.GetScale() return 1 end
 		function actor.SetYaw(a, yaw) a.yaw = yaw end
 		function actor.Show(a) a.shown = true end
@@ -762,6 +771,9 @@ local function Env(c)
 	env.C_PlayerInfo = { GetNativeDisplayID = function() return c.display or 49 end }
 	env.ShowingHelm = function() return not c.hideHelm end
 	env.ShowingCloak = function() return not c.hideCloak end
+	-- Раса и пол: c.race (по умолчанию 1, человек) и c.sex (по умолчанию 2, мужской).
+	env.UnitRace = function() return "Раса " .. (c.race or 1), "Race" .. (c.race or 1), c.race or 1 end
+	env.UnitSex = function() return c.sex or 2 end
 	-- Средний уровень предметов: по лучшим с сумками, надетых и для PvP; тест задаёт c.ilvl.
 	env.GetAverageItemLevel = function() return c.ilvl or 0, c.ilvl or 0, c.ilvl or 0 end
 	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
@@ -1221,7 +1233,7 @@ function World:Client(opts)
 	local c = setmetatable({
 		world = self, first = opts.first, surname = opts.surname, realm = opts.realm or "CAMWOWUS2Realm7PvE",
 		faction = opts.faction or "Alliance", guild = opts.guild, rank = opts.rank or 3, class = opts.class or "MAGE",
-		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, display = opts.display, hideHelm = opts.hideHelm, hideCloak = opts.hideCloak, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
+		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, display = opts.display, hideHelm = opts.hideHelm, hideCloak = opts.hideCloak, race = opts.race, sex = opts.sex, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
 		chatFilterAPI = opts.chatFilterAPI, noTradeSkill = opts.noTradeSkill, interface = opts.interface,
 		skills = opts.skills, spells = opts.spells, noSpells = opts.noSpells, hideRealm = opts.hideRealm,
 		noModelScene = opts.noModelScene,
@@ -1378,7 +1390,7 @@ end
 function World:Reload(old)
 	old:Logout(true)
 	local c = self:Client({ first = old.first, surname = old.surname, realm = old.realm, faction = old.faction,
-		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, display = old.display, hideHelm = old.hideHelm, hideCloak = old.hideCloak,
+		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, display = old.display, hideHelm = old.hideHelm, hideCloak = old.hideCloak, race = old.race, sex = old.sex,
 		db = old.ns.db, reload = true,
 		hideRealm = old.hideRealm, noModelScene = old.noModelScene })
 	c.joined, c.joinedById, c.nextChan = old.joined, old.joinedById, old.nextChan

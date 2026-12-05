@@ -41,7 +41,7 @@ function Inspect.Mine()
 	end
 	local _, class = UnitClass("player")
 	local ilvl = ns.Groups.MyIlvl()
-	-- Облик тела (раса и пол, без лица и причёски) и скрытые шлем и плащ — для модели у зрителя.
+	-- Облик тела, раса и пол и скрытые шлем и плащ — для модели у зрителя.
 	local display
 	if C_PlayerInfo and type(C_PlayerInfo.GetNativeDisplayID) == "function" then
 		local ok, id = pcall(C_PlayerInfo.GetNativeDisplayID)
@@ -52,9 +52,18 @@ function Inspect.Mine()
 		local ok, on = pcall(fn)
 		return ok and not on or nil
 	end
+	local race, sex
+	if type(UnitRace) == "function" then
+		local ok, _, _, id = pcall(UnitRace, "player")
+		race = ok and tonumber(id) or nil
+	end
+	if type(UnitSex) == "function" then
+		local ok, s = pcall(UnitSex, "player")
+		sex = ok and (s == 2 or s == 3) and s or nil
+	end
 	return {
 		class = class, level = UnitLevel("player") or 0, ilvl = ilvl > 0 and ilvl or nil, items = items,
-		display = display, hideHelm = Hidden(ShowingHelm), hideCloak = Hidden(ShowingCloak),
+		display = display, hideHelm = Hidden(ShowingHelm), hideCloak = Hidden(ShowingCloak), race = race, sex = sex,
 	}
 end
 

@@ -920,7 +920,7 @@ local function RaidTip(e, own)
 		if own then
 			tt:AddLine(L.RAIDS_TIP_OPEN, 0.5, 0.83, 0.76)
 		else
-			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+			tt:AddLine(L.RAIDS_TIP_CARD, 0.5, 0.83, 0.76)
 			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 		end
 	end
@@ -976,12 +976,52 @@ local function RaidRow(e, own)
 	return row
 end
 
+-- Чужой рейд key в панели подробностей (RaidsPane) или nil — его нет. { e, title, when, author, size,
+-- need, req, save, note, signup, why, action, actionText, status }: author — имя цветом класса, гильдия и
+-- уровень; req — требования уровня (оранжевым — до чего не дотягиваю); signup и why — моя запись и что
+-- она значит; action и actionText — как у строки доски (Pane.Act), status — почему записаться нельзя.
+function Views.RaidCard(key)
+	local e = ns.Raids.Get(key)
+	if not e then return nil end
+	local row = RaidRow(e, false)
+	local card = { e = e, title = e.title, action = row.action, actionText = row.actionText }
+	card.when = GOLD .. Views.RaidWhen(e.start) .. "|r" .. GREY .. ", " .. Views.RaidIn(e.start) .. "|r"
+	local who = Codec.Plain(e.guild)
+	if e.level and e.level > 0 then who = who .. ", " .. L.TIP_LEVEL:format(e.level) end
+	card.author = L.RAIDS_CARD_AUTHOR:format(Views.Name(e.name, e.class)) .. "  " .. GREY .. who .. "|r"
+	card.size = L.RAIDS_TIP_SIZE:format(e.size, e.cap)
+	local need = Views.GroupRoles(e.roles, true)
+	card.need = need ~= "" and (L.RAIDS_CARD_NEED .. " " .. need) or (GREY .. L.GROUPS_TIP_NEED_ANY .. "|r")
+	local short, low = ns.Raids.Fits(e)
+	local req = {}
+	if e.min > 0 then req[#req + 1] = (short and ORANGE or "") .. L.GROUPS_TIP_MIN:format(e.min) .. (short and "|r" or "") end
+	if (e.minIlvl or 0) > 0 then
+		req[#req + 1] = (low and ORANGE or "") .. L.GROUPS_TIP_MIN_ILVL:format(e.minIlvl) .. (low and "|r" or "")
+	end
+	card.req = #req > 0 and table.concat(req, ", ") or (GREY .. L.RAIDS_CARD_ANY_LEVEL .. "|r")
+	local save = ns.Raids.SaveState(e)
+	if save then card.save = (save == "in" and GREEN or ORANGE) .. L["RAIDS_SAVE_" .. save:upper() .. "_TIP"] .. "|r" end
+	card.note = e.note
+	local mine = ns.Raids.MySignup(e)
+	if mine and SIGNUP_TEXT[mine.state] then
+		local text = SIGNUP_TEXT[mine.state]
+		if mine.state == "signed" and mine.as then text = text .. " (" .. ns.Groups.RoleText({ [mine.as] = 1 }) .. ")" end
+		card.signup = L.RAIDS_TIP_SIGNUP:format(text)
+		card.why = rawget(L, "RAIDS_TIP_" .. mine.state:upper())
+	end
+	-- Почему записаться нельзя — если своей записи нет: иначе о ней уже сказано.
+	if not row.action and not card.signup then card.status = row.status end
+	return card
+end
+
 -- Мой рейд id в панели (RaidsPane): ждущие решения, состав, кому закрыта запись и прошлый состав
 -- подряд. Записи: { header, call, any, tip } — заголовок раздела, call — "signups" или "past" (кнопка
 -- «Позвать»), any — есть кого звать; { none = текст } — раздел пуст; игрок — { key, who, class, guild,
--- level, kind, roles, name, info, tip }: who — имя для шёпота, kind — "pending" (кнопки «принять
--- ролью» по roles, «отклонить», «закрыть запись»), "accepted" («убрать», «закрыть запись»), "banned"
--- («вернуть запись») или "past"; info — вторая строка (гильдия, ilvl, в игре ли).
+-- level, kind, roles, as, party, presence, name, info, tip }: who — имя для шёпота, kind — "pending"
+-- (кнопки «принять ролью» по roles, «отклонить», «закрыть запись»), "accepted" («убрать», «закрыть
+-- запись»), "banned" («вернуть запись») или "past"; as — роль в составе; party и presence — в группе ли
+-- и в игре ли (для «Пригласить в группу» в меню правого щелчка); info — вторая строка (гильдия, ilvl,
+-- в игре ли).
 function Views.RaidViewRows(id)
 	local out = {}
 	local raid = ns.Raids.MyRaid(id)
@@ -1010,6 +1050,7 @@ function Views.RaidViewRows(id)
 			if m.as then tt:AddLine(L.RAIDS_TIP_AS:format(ns.Groups.RoleText({ [m.as] = 1 })), 0.25, 1, 0.25, true) end
 			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+			tt:AddLine(L.GROUPS_TIP_MENU, 0.5, 0.83, 0.76)
 		end
 	end
 	local function Player(s, kind)
@@ -1026,6 +1067,7 @@ function Views.RaidViewRows(id)
 		local icons = kind == "accepted" and s.as and Views.RoleIcon(s.as, 14) or Views.GroupRoles(s.roles)
 		return {
 			key = s.key, who = s.name, class = s.class, guild = s.guild, level = s.level, kind = kind, roles = roles,
+			as = s.as, party = s.party, presence = s.presence,
 			name = Views.Name(s.name, s.class) .. (icons ~= "" and (" " .. icons) or ""),
 			info = table.concat(info, GREY .. ", |r"), tip = Tip(s),
 		}
@@ -1055,7 +1097,10 @@ function Views.RaidViewRows(id)
 	}
 	if #past == 0 then out[#out + 1] = { none = L.RAIDS_PAST_NONE } end
 	for _, m in ipairs(past) do
-		out[#out + 1] = { key = m.key, who = m.name, class = m.class, kind = "past", name = Views.Name(m.name, m.class), info = Mark(m), tip = Tip(m) }
+		out[#out + 1] = {
+			key = m.key, who = m.name, class = m.class, kind = "past", party = m.party, presence = m.presence,
+			name = Views.Name(m.name, m.class), info = Mark(m), tip = Tip(m),
+		}
 	end
 	return out
 end
@@ -1140,6 +1185,7 @@ function Views.GroupApplicants()
 				tt:AddLine(L.GROUPS_TIP_CLAIM, 0.6, 0.6, 0.6, true)
 				tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 				tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+				tt:AddLine(L.GROUPS_TIP_MENU, 0.5, 0.83, 0.76)
 			end,
 		}
 	end

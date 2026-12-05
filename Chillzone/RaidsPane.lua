@@ -3,8 +3,11 @@
 -- вкладками сверху (у автора их до трёх), у выбранного — когда сбор, сохранение, кто ждёт решения
 -- (принять ролью, отклонить, закрыть запись), состав («Позвать всех»), кому закрыта запись и прошлый
 -- состав («Позвать в сети»). Открывают её кнопка «Запланировать рейд» или «Мои рейды» справа на
--- «Группах» и щелчок по своему рейду на доске. Кнопки «Записаться» и «Выписаться» в строке рейда на
--- доске ведёт Pane.Act.
+-- «Группах» и щелчок по своему рейду на доске. Правый щелчок по игроку своего рейда — меню со всеми
+-- действиями над ним (GroupsPane.UI.Menu). Щелчок по чужому рейду на доске открывает здесь же его
+-- подробности (Pane.Preview): кто собирает (щелчок — его снаряжение), кого ищут, требования, сохранение,
+-- примечание, своя запись, свои роли и «Записаться». Кнопки «Записаться» и «Выписаться» в строке рейда
+-- на доске и в подробностях ведёт Pane.Act.
 --
 -- Время сбора игрок задаёт по своим часам: день из двух недель вперёд и часы с минутами. В рейд
 -- уходит серверное время (time() от местной даты), каждый получатель показывает его по своим часам.
@@ -34,9 +37,10 @@ local RED, GREY = "|cffff4040", "|cff999999"
 local BAN_ICON = "Interface\\FriendsFrame\\StatusIcon-DnD"
 local DECLINE_ICON = "Interface\\RaidFrame\\ReadyCheck-NotReady"
 
-local frame, form, view, onChange, sideW
-local state -- nil, "form" или "view"
+local frame, form, view, card, onChange, sideW
+local state -- nil, "form", "view" или "card"
 local current -- номер своего рейда в виде
+local cardKey -- чужой рейд в подробностях (Raids.Key)
 local draft -- что в форме не лежит в полях ввода: { edit (номер рейда), day, cap }
 local confirmAt -- первое нажатие «Отменить рейд»
 local headerRows, playerRows, noneRows, tabs = {}, {}, {}, {}
@@ -307,8 +311,41 @@ local function Decided(ok, why, arg)
 	if not ok and why then Say(why, arg) end
 end
 
+-- Все действия над игроком своего рейда в меню правого щелчка: те же, что кнопки строки, смена роли
+-- принятого, приглашение в группу, снаряжение и шёпот.
+local function PlayerMenu(r)
+	local it, id = r.it, current
+	local items = {}
+	local function Add(text, fn, off) items[#items + 1] = { text = text, fn = fn, off = off } end
+	local function Role(role) return L["GROUPS_ROLE_" .. role:upper() .. "_CAP"] end
+	if it.kind == "pending" then
+		for _, role in ipairs(it.roles or {}) do
+			Add(L.RAIDS_ACCEPT_AS:format(Role(role)), function() Decided(Raids.Accept(id, it.key, role)) end)
+		end
+		Add(L.RAIDS_DECLINE, function() Raids.Decline(id, it.key) end)
+		Add(L.RAIDS_BAN, function() Raids.Ban(id, it.key) end)
+	elseif it.kind == "accepted" then
+		for _, role in ipairs(it.roles or {}) do
+			if role ~= it.as then
+				Add(L.RAIDS_MENU_ROLE:format(Role(role)), function() Decided(Raids.Accept(id, it.key, role)) end)
+			end
+		end
+		Add(L.RAIDS_REMOVE, function() Raids.Decline(id, it.key) end)
+		Add(L.RAIDS_BAN, function() Raids.Ban(id, it.key) end)
+	elseif it.kind == "banned" then
+		Add(L.RAIDS_MENU_UNBAN, function() Raids.Unban(id, it.key) end)
+	end
+	if it.kind ~= "banned" then
+		-- Уже в группе или точно не в игре — пункт есть, но недоступен.
+		Add(L.MENU_INVITE, function() ns.Groups.GameInvite(it.who) end, it.party or it.presence == "offline")
+	end
+	Add(L.MENU_INSPECT, function() UI.Inspect({ name = it.who, guild = it.guild, class = it.class, level = it.level }) end)
+	Add(L.MENU_WHISPER, function() UI.Whisper(it.who) end)
+	UI.Menu(r, Views.Name(it.who, it.class), items)
+end
+
 -- Строка игрока: имя с ролями, ниже — гильдия, уровень, ilvl и в игре ли. Справа — кнопки по виду
--- строки (Views.RaidViewRows). Щелчок — снаряжение, Shift — шёпот.
+-- строки (Views.RaidViewRows). Щелчок — снаряжение, Shift — шёпот, правый щелчок — меню.
 local function PlayerRow(i)
 	local r = playerRows[i]
 	if r then return r end
@@ -353,10 +390,13 @@ local function PlayerRow(i)
 	end)
 	r.unban:SetHeight(20)
 	UI.TextTip(r.unban, L.RAIDS_UNBAN, L.RAIDS_UNBAN_TIP)
-	r:SetScript("OnClick", function(self)
+	r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	r:SetScript("OnClick", function(self, button)
 		local it = self.it
 		if not it then return end
-		if UI.Shift() then
+		if button == "RightButton" then
+			ns.SafeCall("raids: menu", PlayerMenu, self)
+		elseif UI.Shift() then
 			ns.SafeCall("raids: whisper", UI.Whisper, it.who)
 		else
 			ns.SafeCall("raids: inspect", UI.Inspect, { name = it.who, guild = it.guild, class = it.class, level = it.level })
@@ -591,6 +631,119 @@ local function RenderView(raid)
 end
 
 ---------------------------------------------------------------------------
+-- Чужой рейд
+---------------------------------------------------------------------------
+-- Подробности: куда, когда, кто собирает (щелчок — снаряжение, Shift — шёпот), состав и кого ищут,
+-- требования, сохранение, примечание и моя запись — строками подряд, пустые места не занимают. Внизу —
+-- мои роли (пока можно записаться), «Записаться» или «Выписаться», «Шепнуть» и «Закрыть».
+local function BuildCard()
+	card = CreateFrame("Frame", nil, frame)
+	card:SetAllPoints(frame)
+	UI.Label(card, 0, 4, L.RAIDS_CARD, "GameFontNormal")
+	card.title = UI.Label(card, 0, 26, nil, "GameFontHighlight")
+	card.when = UI.Label(card, 0, 46, nil, "GameFontHighlightSmall")
+	for _, fs in ipairs({ card.title, card.when }) do
+		if fs.SetWordWrap then fs:SetWordWrap(false) end
+	end
+	card.author = CreateFrame("Button", nil, card)
+	card.author:SetSize(sideW, 18)
+	card.author:SetPoint("TOPLEFT", 0, -62)
+	card.author.text = UI.FS(card.author, "GameFontHighlightSmall")
+	card.author.text:SetPoint("LEFT", 0, 0)
+	card.author.text:SetWidth(sideW)
+	if card.author.text.SetWordWrap then card.author.text:SetWordWrap(false) end
+	local hl = card.author:CreateTexture(nil, "HIGHLIGHT")
+	hl:SetAllPoints()
+	hl:SetColorTexture(1, 1, 1, 0.07)
+	card.author:SetScript("OnClick", function()
+		local e = cardKey and Raids.Get(cardKey)
+		if not e then return end
+		if UI.Shift() then
+			ns.SafeCall("raids: whisper", UI.Whisper, e.name)
+		else
+			ns.SafeCall("raids: inspect", UI.Inspect, { name = e.name, guild = e.guild, class = e.class, level = e.level })
+		end
+	end)
+	UI.Tip(card.author, function(tt)
+		local e = cardKey and Raids.Get(cardKey)
+		if not e then return end
+		tt:AddLine(Views.Name(e.name, e.class))
+		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+		tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+	end)
+	card.lines = {}
+	for _, k in ipairs({ "size", "req", "save", "note", "signup", "why", "status" }) do
+		local font = (k == "note" or k == "why") and "GameFontDisableSmall" or k == "signup" and "GameFontNormalSmall"
+			or "GameFontHighlightSmall"
+		local fs = UI.FS(card, font)
+		fs:SetWidth(sideW)
+		card[k] = fs
+	end
+	-- Длинное примечание и пояснение — не больше двух строк: ниже стоят роли и кнопки.
+	for _, fs in ipairs({ card.note, card.why, card.save }) do
+		if fs.SetMaxLines then fs:SetMaxLines(2) end
+	end
+	-- Мои роли: с ними уйдёт запись. Те же, что в «Моих ролях» на панели «Групп».
+	card.rolesLabel = UI.FS(card, "GameFontNormalSmall")
+	card.rolesLabel:SetPoint("BOTTOMLEFT", 0, 58)
+	card.rolesLabel:SetText(L.GROUPS_MY_ROLES)
+	card.roles = UI.RoleChips(card)
+	local x = 0
+	for _, chip in ipairs(card.roles) do
+		chip:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", x, 30)
+		x = x + chip.w + 6
+		UI.TextTip(chip, L.GROUPS_MY_ROLES, L.RAIDS_CARD_ROLES_TIP)
+	end
+	-- Три кнопки внизу во всю ширину панели: 104 + 4 + 112 + 4 + 104.
+	card.act = UI.Button(card, L.GROUPS_APPLY, 104, "raid card act", function()
+		local c = cardKey and Views.RaidCard(cardKey)
+		if c and c.action then Pane.Act({ action = c.action, key = cardKey }) end
+	end)
+	card.act:SetPoint("BOTTOMLEFT", 0, 2)
+	card.whisper = UI.Button(card, L.RAIDS_CARD_WHISPER, 112, "raid card whisper", function()
+		local e = cardKey and Raids.Get(cardKey)
+		if e then UI.Whisper(e.name) end
+	end)
+	card.whisper:SetPoint("BOTTOMLEFT", card.act, "BOTTOMRIGHT", 4, 0)
+	card.close = UI.Button(card, L.RAIDS_CLOSE, 104, "raid card close", function() Pane.Close() end)
+	card.close:SetPoint("BOTTOMRIGHT", 0, 2)
+end
+
+local function RenderCard()
+	local c = Views.RaidCard(cardKey)
+	if not c then return end
+	card.title:SetText(c.title)
+	card.when:SetText(c.when)
+	card.author.text:SetText(c.author)
+	local y = 84
+	local function Line(fs, text, gap)
+		if not text or text == "" then
+			fs:Hide()
+			return
+		end
+		y = y + (gap or 0)
+		fs:SetText(text)
+		fs:ClearAllPoints()
+		fs:SetPoint("TOPLEFT", card, "TOPLEFT", 0, -y)
+		fs:Show()
+		y = y + math.max(14, fs:GetStringHeight() or 14) + 2
+	end
+	Line(card.size, c.size .. "   " .. c.need)
+	Line(card.req, c.req)
+	Line(card.save, c.save)
+	Line(card.note, c.note, 4)
+	Line(card.signup, c.signup, 8)
+	Line(card.why, c.why)
+	Line(card.status, c.status, 8)
+	local roles = c.action == "signup"
+	card.rolesLabel:SetShown(roles)
+	for _, chip in ipairs(card.roles) do chip:SetShown(roles) end
+	if roles then UI.MarkRoles(card.roles) end
+	card.act:SetText(c.actionText or L.GROUPS_APPLY)
+	card.act:SetEnabled(c.action ~= nil)
+end
+
+---------------------------------------------------------------------------
 -- Панель
 ---------------------------------------------------------------------------
 -- Панель рейда на месте правой панели «Групп»; onChange — перерисовать вкладку.
@@ -600,15 +753,19 @@ function Pane.Build(parent, width, changed)
 	frame:SetAllPoints(parent)
 	BuildForm()
 	BuildView()
+	BuildCard()
 	frame:Hide()
 	Pane.frames = {
-		frame = frame, form = form, view = view, headers = headerRows, players = playerRows, nones = noneRows, tabs = tabs,
+		frame = frame, form = form, view = view, card = card, headers = headerRows, players = playerRows, nones = noneRows,
+		tabs = tabs,
 	}
 	return frame
 end
 
--- Открыта ли панель. Свой рейд отменён или прошёл — в виде следующий, своих нет — панель закрыта.
+-- Открыта ли панель. Свой рейд отменён или прошёл — в виде следующий, своих нет — панель закрыта;
+-- чужого рейда в подробностях больше нет — тоже.
 function Pane.Shown()
+	if state == "card" and not (cardKey and Raids.Get(cardKey)) then state, cardKey = nil, nil end
 	if state == "view" and not (current and Raids.MyRaid(current)) then
 		local first = Raids.Mine()[1]
 		current = first and first.id or nil
@@ -648,6 +805,19 @@ function Pane.Open(id)
 	onChange()
 end
 
+-- Подробности чужого рейда key (Raids.Key) с доски.
+function Pane.Preview(key)
+	if not frame or not Raids.Get(key) then return end
+	ClearFocus()
+	cardKey, draft, confirmAt, state = key, nil, nil, "card"
+	onChange()
+end
+
+-- Какой чужой рейд в подробностях.
+function Pane.Card()
+	return Pane.State() == "card" and cardKey or nil
+end
+
 -- Форма ещё одного рейда.
 function Pane.New()
 	if not frame then return end
@@ -670,7 +840,7 @@ end
 
 function Pane.Close(quiet)
 	ClearFocus()
-	state, draft, confirmAt = nil, nil, nil
+	state, draft, confirmAt, cardKey = nil, nil, nil, nil
 	if not quiet and onChange then onChange() end
 end
 
@@ -678,8 +848,11 @@ function Pane.Render()
 	if not frame or not Pane.Shown() then return end
 	form:SetShown(state == "form")
 	view:SetShown(state == "view")
+	card:SetShown(state == "card")
 	if state == "form" then
 		RenderForm()
+	elseif state == "card" then
+		RenderCard()
 	else
 		RenderView(Raids.MyRaid(current))
 	end

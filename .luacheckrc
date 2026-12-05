@@ -131,6 +131,8 @@ read_globals = {
 	"C_ModelInfo",
 	"ShowingHelm",
 	"ShowingCloak",
+	"UnitRace",
+	"UnitSex",
 
 	-- фреймы, шрифты и константы
 	"ACTIVE_CHAT_EDIT_BOX",

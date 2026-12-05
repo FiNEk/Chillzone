@@ -1637,12 +1637,45 @@ T.test("groups pane: заявки по разделам, «Позвать все
 	T.eq(fa.applicants[2].take:GetText(), L.GROUPS_CALL)
 	T.eq(fa.applicants[3].take:GetText(), L.GROUPS_CALL)
 	T.eq(c.A.ns.UI.tabs.groups.badge.text:GetText(), "1", "кружок — только новые")
+	-- Правый щелчок — меню со всеми действиями по разделу строки.
+	local menu = c.A.ns.GroupsPane.Menu
+	local function Texts()
+		local out = {}
+		for _, item in ipairs(menu().items) do
+			if item:IsShown() then out[#out + 1] = item.text:GetText() end
+		end
+		return out
+	end
+	local function Pick(text)
+		for _, item in ipairs(menu().items) do
+			if item:IsShown() and item.text:GetText() == text then return item end
+		end
+	end
+	T.ok(Tip(c.A, fa.applicants[1]):find(L.GROUPS_TIP_MENU, 1, true), "подсказка про меню")
+	fa.applicants[1]:Click("RightButton")
+	T.ok(menu():IsShown())
+	T.ok(menu().title:GetText():find("Карл Великий", 1, true))
+	T.same(Texts(), { L.GROUPS_SIGN, L.GROUPS_MENU_SIGN_CALL, L.GROUPS_REFUSE, L.MENU_INSPECT, L.MENU_WHISPER }, "новая")
+	T.no(c.A.ns.InspectPane.Target(), "правый щелчок не осматривает")
+	fa.applicants[2]:Click("RightButton")
+	T.ok(menu():IsShown(), "щелчок по другой строке — её меню")
+	T.same(Texts(), { L.GROUPS_CALL, L.GROUPS_DROP, L.MENU_INSPECT, L.MENU_WHISPER }, "записанный")
+	local who = fa.applicants[2].who
+	Pick(L.MENU_WHISPER):Click()
+	T.no(menu():IsShown(), "пункт закрывает меню")
+	T.eq(c.A.tells[#c.A.tells], who, "шёпот из меню")
+	fa.applicants[2]:Click("RightButton")
+	fa.applicants[2]:Click("RightButton")
+	T.no(menu():IsShown(), "повторный правый щелчок закрывает")
 	T.ok(fa.own.callAll:IsShown(), "записанных двое — «Позвать всех» в их заголовке")
 	c.A:Hardware(function() fa.own.callAll:Click() end)
 	table.sort(c.A.partyInvites)
 	T.same(c.A.partyInvites, { "Борис Быстрый", "Вера Верная" })
 	T.eq(fa.sections[2].text:GetText(), L.GROUPS_APPLICANTS_CALLED:format(2), "позванные — своим разделом")
 	T.no(fa.own.callAll:IsShown())
+	fa.applicants[2]:Click("RightButton")
+	T.same(Texts(), { L.GROUPS_MENU_CALL_AGAIN, L.GROUPS_DROP, L.MENU_INSPECT, L.MENU_WHISPER }, "позванный")
+	menu():Hide()
 	-- Крестик у новой заявки — отказ: раздел новых пропадает.
 	T.ok(Tip(c.A, fa.applicants[1].refuse):find(L.GROUPS_REFUSE_TIP, 1, true), "подсказка крестика")
 	c.A:Hardware(function() fa.applicants[1].refuse:Click() end)
@@ -1652,6 +1685,26 @@ T.test("groups pane: заявки по разделам, «Позвать все
 	T.no(c.A.ns.UI.tabs.groups.badge:IsShown())
 	w:Run(10)
 	T.eq(c.K.ns.Groups.List()[1].applied, "declined", "Карл видит отказ")
+	NoErrors(c.A, "автор")
+end)
+
+T.test("groups pane: «Записать и позвать» из меню новой заявки", function()
+	local w, c = Build()
+	T.ok(c.A.ns.Groups.Raise(Spec({ roles = { t = 1, h = 1, d = 2 } })))
+	w:Run(30)
+	T.ok(c.V.ns.Groups.Apply(Key(c.A), { t = 0, h = 1, d = 0 }))
+	w:Run(15)
+	c.A.ns.UI.Toggle("groups")
+	local L, fa = c.A.ns.L, c.A.ns.GroupsPane.frames
+	fa.applicants[1]:Click("RightButton")
+	local pick
+	for _, item in ipairs(c.A.ns.GroupsPane.Menu().items) do
+		if item:IsShown() and item.text:GetText() == L.GROUPS_MENU_SIGN_CALL then pick = item end
+	end
+	T.ok(pick)
+	c.A:Hardware(function() pick:Click() end)
+	T.same(c.A.partyInvites, { "Вера Верная" }, "позвана")
+	T.eq(fa.sections[1].text:GetText(), L.GROUPS_APPLICANTS_CALLED:format(1), "записана и позвана")
 	NoErrors(c.A, "автор")
 end)
 

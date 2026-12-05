@@ -3,12 +3,15 @@
 -- копирования.
 --
 -- Модель рисует сцена (ModelScene), как окно персонажа Forever: у DressUpModel там нет смены расы.
--- Чужого персонажа игра рисует только рядом с ним, поэтому модель — облик тела из ответа (EL, номер
--- облика C_PlayerInfo.GetNativeDisplayID отвечающего: раса и пол, без лица и причёски) в присланных
--- предметах, свой — сам персонаж. Предметы надеваются, когда модель загрузилась; что игра ещё не
--- прочла, надевается повторно. Камера своя: по высоте модели, чтобы любая раса стояла целиком.
--- Поворот — мышью. Клиент без сцены или ответ без облика — модели нет; не нарисовалась — строка в
--- журнале.
+-- Чужого персонажа целиком (с кожей, лицом и причёской) игра рисует только рядом с ним. Облик тела
+-- по номеру (SetModelByCreatureDisplayID) она рисует без кожи — белым (проверено в игре). Поэтому
+-- чужая модель — свой персонаж, раздетый и переодетый в присланное, а если раса другая — с расой из
+-- ответа (SetModelByUnit с customRaceID): пол, лицо и причёска тогда свои или обычные для расы. Облик
+-- по номеру — только если игра не приняла расу. Свой персонаж — как есть. Предметы надеваются, когда
+-- модель загрузилась; что игра ещё не прочла, надевается повторно. Камера своя: по размерам модели,
+-- чтобы любая раса стояла целиком; первые секунды после загрузки размеры перемеряются — пока модель
+-- грузится, игра называет их неверно. Поворот — мышью. Клиент без сцены или ответ без расы и облика —
+-- модели нет; не нарисовалась — строка в журнале.
 -- Встаёт на место правой панели вкладки «Группы» (GroupsPane), как список занятий игры.
 -- Данные — Inspect.lua, строки — Views.Inspect*.
 local ADDON, ns = ...
@@ -28,6 +31,8 @@ local FOV = 0.6 -- поле зрения камеры по вертикали, �
 local ROOM = 1.12 -- запас вокруг модели в кадре
 local TALL = 2.1 -- рост модели, пока игра его не назвала
 local LOAD_WAIT = 5 -- столько ждём загрузки модели
+local FIT_TIME = 2.5 -- столько после загрузки камера следит за размерами модели
+local FIT_MOVE = 0.03 -- доля роста, на которую должны сдвинуться размеры, чтобы камера пошла за ними
 local WEAR_GAP, WEAR_TRIES = 0.5, 10 -- повтор предметов, которых игра ещё не прочла
 -- Видные на модели ячейки: голова, плечи, рубашка, грудь, пояс, ноги, ступни, запястья, кисти, спина,
 -- гербовая накидка; оружие — каждое в свою руку. Шея, кольца, аксессуары и дальний бой не видны.
@@ -38,7 +43,7 @@ local WORN = {
 local TRY = Enum and Enum.ItemTryOnReason or {}
 local TRY_OK, TRY_LATER = TRY.Success or 0, TRY.DataPending or 3
 local frame, changed
-local model -- { scene, actor, sig, failed, told, at, fitted, dress, facing, dragX, busy }
+local model -- { scene, actor, sig, how, failed, told, at, loaded, box, dress, facing, dragX, busy }
 local slots = {} -- [ячейка] = кнопка
 local shown = {} -- [ячейка] = номер предмета на кукле
 local target -- { name, key, guild, class, level }: кого осматриваем
@@ -143,20 +148,40 @@ local function Call(obj, method, ...)
 	return unpack(r, 2)
 end
 
+-- Размеры модели: низ, рост и ширина с масштабом актёра или nil, пока игра их толком не назвала (в
+-- загрузке рамка бывает крошечной, огромной или пустой). Рамку игра отдаёт шестью числами или двумя
+-- векторами — понимаются оба.
+local function Box(actor)
+	local r = { Call(actor, "GetActiveBoundingBox") }
+	local a, b = r[1], r[2]
+	if type(a) == "table" and type(b) == "table" then r = { a.x, a.y, a.z, b.x, b.y, b.z } end
+	for i = 1, 6 do
+		if type(r[i]) ~= "number" or r[i] ~= r[i] then return nil end
+	end
+	local scale = tonumber(Call(actor, "GetScale")) or 1
+	local tall, wide = (r[6] - r[3]) * scale, math.max(r[4] - r[1], r[5] - r[2]) * scale
+	if tall < 0.5 or tall > 15 or wide < 0 or wide > 30 or math.abs(r[3] * scale) > 20 then return nil end
+	return r[3] * scale, tall, wide
+end
+
 -- Камера по модели: смотрит ей в лицо с такого расстояния, чтобы она вся помещалась в кадр с запасом
--- и по высоте, и по ширине. Рост, пока игра его не назвала, — человеческий.
+-- и по высоте, и по ширине. Рост, пока игра его не назвала, — человеческий. Модель в покое чуть
+-- качается: камера идёт только за заметной переменой размеров, а измеренные не меняет на догадку.
 local function Fit()
 	local scene = model.scene
 	local w, h = scene:GetWidth() or 0, scene:GetHeight() or 0
-	if w <= 0 or h <= 0 then return false end
-	local x1, y1, z1, x2, y2, z2 = Call(model.actor, "GetActiveBoundingBox")
-	local scale = tonumber(Call(model.actor, "GetScale")) or 1
-	local low, tall, wide = 0, TALL, TALL / 2
-	if type(z1) == "number" and type(z2) == "number" and type(x1) == "number" and type(x2) == "number"
-		and type(y1) == "number" and type(y2) == "number" then
-		local t, d = (z2 - z1) * scale, math.max(x2 - x1, y2 - y1) * scale
-		if t >= 0.5 and t <= 15 and d >= 0 and d <= 30 then low, tall, wide = z1 * scale, t, d end
+	if w <= 0 or h <= 0 then return end
+	local low, tall, wide = Box(model.actor)
+	local measured = low ~= nil
+	if not measured then low, tall, wide = 0, TALL, TALL / 2 end
+	local last = model.box
+	if last and last.measured and not measured then return end
+	if last and last.measured == measured and last.w == w and last.h == h
+		and math.abs(last.low - low) < tall * FIT_MOVE and math.abs(last.tall - tall) < tall * FIT_MOVE
+		and math.abs(last.wide - wide) < tall * FIT_MOVE then
+		return
 	end
+	model.box = { low = low, tall = tall, wide = wide, w = w, h = h, measured = measured }
 	local t = math.tan(FOV / 2)
 	local dist = math.max(tall * ROOM / (2 * t), wide * ROOM * h / (2 * t * w))
 	Call(scene, "SetCameraFieldOfView", FOV)
@@ -164,7 +189,6 @@ local function Fit()
 	Call(scene, "SetCameraFarClip", dist * 3 + 10)
 	Call(scene, "SetCameraOrientationByYawPitchRoll", math.pi, 0, 0)
 	Call(scene, "SetCameraPosition", dist, 0, low + tall / 2)
-	return true
 end
 
 -- Модель не нарисовалась: убрать её и сказать в журнале один раз на игрока и снаряжение.
@@ -219,9 +243,11 @@ local function Step(scene)
 				Fail("игра не загрузила модель")
 			end
 		else
-			if not m.fitted then m.fitted = Fit() end
+			m.loaded = m.loaded or now
+			local fitting = now - m.loaded <= FIT_TIME
+			if fitting or not m.box then Fit() end
 			if m.dress then Wear(now) end
-			m.busy = not m.fitted or m.dress ~= nil
+			m.busy = fitting or not m.box or m.dress ~= nil
 		end
 	end
 	if not m.dragX and not m.busy then scene:SetScript("OnUpdate", nil) end
@@ -243,8 +269,8 @@ local function BuildModel(width, height)
 	Call(scene, "SetLightVisible", true)
 	Call(scene, "SetLightType", Enum and Enum.ModelLightType and Enum.ModelLightType.Directional or 1)
 	Call(scene, "SetLightDirection", -0.6, 0.4, -0.7)
-	Call(scene, "SetLightAmbientColor", 0.7, 0.7, 0.7)
-	Call(scene, "SetLightDiffuseColor", 0.8, 0.8, 0.8)
+	Call(scene, "SetLightAmbientColor", 0.6, 0.6, 0.6)
+	Call(scene, "SetLightDiffuseColor", 0.7, 0.7, 0.7)
 	if C_ModelInfo and type(C_ModelInfo.AddActiveModelScene) == "function" then
 		pcall(C_ModelInfo.AddActiveModelScene, scene, LIGHTS)
 	end
@@ -262,7 +288,16 @@ local function BuildModel(width, height)
 		-- Скрытую модель при показе одеть заново; ту, что не нарисовалась, — только с новым снаряжением.
 		if not model.failed then model.sig = nil end
 	end)
-	TextTip(scene, L.INSPECT_MODEL, L.INSPECT_MODEL_TIP)
+	-- Подсказка — какую модель игра нарисовала: своего персонажа, чужую расу на своём теле или облик.
+	scene:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine(L.INSPECT_MODEL, 1, 0.82, 0)
+		local how = model.how and L["INSPECT_MODEL_" .. model.how:upper()]
+		if how then GameTooltip:AddLine(how, 1, 1, 1, true) end
+		GameTooltip:AddLine(L.INSPECT_MODEL_TURN, 0.5, 0.83, 0.76, true)
+		GameTooltip:Show()
+	end)
+	scene:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	scene:Hide()
 	return scene
 end
@@ -393,16 +428,57 @@ local function Visible(gear)
 	return list
 end
 
--- Одеть модель: своя — сам персонаж, чужая — облик из ответа и присланные предметы. Одевается
--- заново, только когда сменились игрок или его снаряжение: иначе модель сбрасывала бы поворот.
--- false — модели нет (клиент не умеет, облик неизвестен или модель не нарисовалась).
+-- Своя раса: номер расы игры (третье значение UnitRace) или nil.
+local function MyRace()
+	if type(UnitRace) ~= "function" then return nil end
+	local ok, _, _, id = pcall(UnitRace, "player")
+	return ok and tonumber(id) or nil
+end
+
+-- Загрузить модель в актёра. Как — "own" (свой персонаж в надетом), "body" (свой персонаж без
+-- надетого, при другой расе — с расой из ответа) или "plain" (облик тела по номеру: без кожи) — или
+-- nil и почему не вышло.
+local function Load(actor, gear, own)
+	local ok, drawn
+	if own then
+		-- С лицом и причёской, в надетом; оружие в руках, облик без превращений.
+		ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, true, false, true)
+		if ok and drawn ~= false then return "own" end
+		return nil, ok and "игра не нарисовала своего персонажа" or tostring(drawn)
+	end
+	local why
+	if gear.race then
+		-- Раздетым: надевается присланное. Своя раса — без смены: так и лицо, и пол свои.
+		if gear.race == MyRace() then
+			ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, false, false, true)
+		else
+			ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, false, false, true, false, gear.race)
+		end
+		if ok and drawn ~= false then return "body" end
+		why = ok and ("игра не приняла расу " .. gear.race) or tostring(drawn)
+	end
+	if gear.display then
+		-- Без черт своего персонажа: чужая раса с его причёской может уронить игру.
+		ok, drawn = pcall(actor.SetModelByCreatureDisplayID, actor, gear.display, false)
+		if ok and drawn ~= false then
+			if why then ns.Log("осмотр: модель %s — облик без кожи: %s", target.name, why) end
+			return "plain"
+		end
+		why = ok and ("игра не приняла облик " .. gear.display) or tostring(drawn)
+	end
+	return nil, why
+end
+
+-- Одеть модель: своя — сам персонаж, чужая — по Load и в присланных предметах. Одевается заново,
+-- только когда сменились игрок или его снаряжение: иначе модель сбрасывала бы поворот. false — модели
+-- нет (клиент не умеет, в ответе нет ни расы, ни облика или модель не нарисовалась).
 local function Dress(st)
 	local m = model
 	if not m then return false end
 	local gear = st.gear
 	local own = st.state == "self"
-	if not gear or (not own and not gear.display) then
-		m.sig, m.failed = nil, nil
+	if not gear or (not own and not gear.race and not gear.display) then
+		m.sig, m.failed, m.how = nil, nil, nil
 		m.scene:Hide()
 		return false
 	end
@@ -412,16 +488,10 @@ local function Dress(st)
 	m.sig, m.failed = sig, nil
 	local actor = m.actor
 	Call(actor, "ClearModel")
-	local ok, drawn
-	if own then
-		-- Свой персонаж — с лицом и причёской, в надетом; оружие в руках, облик без превращений.
-		ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, true, false, true)
-	else
-		-- Без черт своего персонажа: чужая раса с его причёской может уронить игру.
-		ok, drawn = pcall(actor.SetModelByCreatureDisplayID, actor, gear.display, false)
-	end
-	if not ok or drawn == false then
-		Fail(ok and ("игра не приняла облик " .. (own and "своего персонажа" or tostring(gear.display))) or tostring(drawn))
+	local how, why = Load(actor, gear, own)
+	m.how = how
+	if not how then
+		Fail(why or "?")
 		return false
 	end
 	Call(actor, "SetPosition", 0, 0, 0)
@@ -430,7 +500,7 @@ local function Dress(st)
 	m.facing = 0
 	Call(actor, "SetYaw", 0)
 	Call(actor, "Show")
-	m.at, m.fitted, m.busy = GetTime(), false, true
+	m.at, m.loaded, m.box, m.busy = GetTime(), nil, nil, true
 	m.dress = not own and { list = Visible(gear), tries = 0, worn = 0, next = 0 } or nil
 	m.scene:Show()
 	Wake()

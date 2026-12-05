@@ -13,7 +13,10 @@
 -- значок в строке заявки, щелчок по своему уровню предметов; Shift+щелчок по строке — шёпот.
 -- Закрылся — панель прежняя.
 -- Так же встаёт расписание рейдов (RaidsPane): форма рейда и свой рейд — кнопкой «Запланировать
--- рейд» или «Мой рейд» и щелчком по своему рейду на доске. Осмотр — поверх рейда.
+-- рейд» или «Мой рейд» и щелчком по своему рейду на доске, подробности чужого рейда — щелчком по
+-- нему. Осмотр — поверх рейда.
+-- Правый щелчок по заявке (и по игроку своего рейда) открывает своё меню со всеми действиями над
+-- ней (Menu): не UIDropDownMenu, его общие глобалы дают taint.
 --
 -- Заявки к своей группе разложены по разделам (Views.GroupApplicants): новые, записанные,
 -- приглашённые. «Записать» занимает место без приглашения; «Позвать» и «Позвать всех» в заголовке
@@ -229,11 +232,101 @@ local function Shift()
 	return IsShiftKeyDown ~= nil and IsShiftKeyDown() and true or false
 end
 
+-- Меню правого щелчка: имя в заголовке и пункты { text, fn, off } — off: пункт есть, но сейчас
+-- недоступен. Своё окошко, как меню человека в ChatPane: закрывается щелчком мимо, повторным правым
+-- щелчком по той же строке и вместе с ней.
+local MENU_W, MENU_ITEM = 200, 20
+local menu
+
+local function WatchMenu(m)
+	local outside = (IsMouseButtonDown("LeftButton") or IsMouseButtonDown("RightButton")) and not m:IsMouseOver()
+	if outside or not (m.owner and m.owner:IsVisible()) then m:Hide() end
+end
+
+local function MenuItem(m, i)
+	local b = m.items[i]
+	if b then return b end
+	b = CreateFrame("Button", nil, m)
+	b:SetHeight(MENU_ITEM)
+	b:SetPoint("TOPLEFT", m, "TOPLEFT", 6, -6 - i * MENU_ITEM)
+	b:SetPoint("RIGHT", m, "RIGHT", -6, 0)
+	b.text = FS(b, "GameFontHighlightSmall")
+	b.text:SetPoint("LEFT", 4, 0)
+	b.text:SetPoint("RIGHT", -4, 0)
+	if b.text.SetWordWrap then b.text:SetWordWrap(false) end
+	b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+	b.hl:SetAllPoints()
+	b.hl:SetColorTexture(1, 1, 1, 0.1)
+	b:SetScript("OnClick", function(self)
+		m:Hide()
+		if self.fn then ns.SafeCall("groups menu", self.fn) end
+	end)
+	m.items[i] = b
+	return b
+end
+
+local function BuildMenu()
+	local m = CreateFrame("Frame", nil, UIParent)
+	m:SetWidth(MENU_W)
+	m:SetFrameStrata("DIALOG")
+	m:SetClampedToScreen(true)
+	m:EnableMouse(true)
+	local edge = m:CreateTexture(nil, "BACKGROUND", nil, -1)
+	edge:SetPoint("TOPLEFT", -1, 1)
+	edge:SetPoint("BOTTOMRIGHT", 1, -1)
+	edge:SetColorTexture(0.5, 0.5, 0.5, 0.9)
+	local bg = m:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0.06, 0.06, 0.06, 0.96)
+	m.title = FS(m, "GameFontNormalSmall")
+	m.title:SetHeight(MENU_ITEM)
+	m.title:SetPoint("TOPLEFT", 10, -6)
+	m.title:SetPoint("RIGHT", -10, 0)
+	if m.title.SetWordWrap then m.title:SetWordWrap(false) end
+	m.items = {}
+	m:SetScript("OnUpdate", ns.Perf.Wrap("groups menu", WatchMenu))
+	m:Hide()
+	return m
+end
+
+local function Menu(owner, title, items)
+	menu = menu or BuildMenu()
+	local m = menu
+	if m:IsShown() and m.owner == owner then
+		m:Hide()
+		return
+	end
+	GameTooltip:Hide()
+	m.owner = owner
+	m.title:SetText(title)
+	for i, it in ipairs(items) do
+		local b = MenuItem(m, i)
+		b.fn = not it.off and it.fn or nil
+		b.text:SetText(it.text)
+		b.text:SetFontObject(it.off and "GameFontDisableSmall" or "GameFontHighlightSmall")
+		b:SetEnabled(not it.off)
+		b.hl:SetShown(not it.off)
+		b:Show()
+	end
+	for i = #items + 1, #m.items do m.items[i]:Hide() end
+	m:SetHeight(12 + (#items + 1) * MENU_ITEM)
+	-- У курсора, как меню игры.
+	local x, y = GetCursorPosition()
+	local scale = UIParent.GetEffectiveScale and UIParent:GetEffectiveScale() or 1
+	m:ClearAllPoints()
+	m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (x or 0) / scale, (y or 0) / scale)
+	m:Show()
+end
+
+function Pane.Menu()
+	return menu
+end
+
 -- Детали для панели рейдов (RaidsPane.lua): тот же вид, что у формы объявления.
 Pane.UI = {
 	FS = FS, Label = Label, Tip = Tip, TipText = TipText, TextTip = TextTip, Button = Button, Chip = Chip,
 	Mark = Mark, PlaceRow = PlaceRow, Input = Input, Stepper = Stepper, Whisper = Whisper, Inspect = Inspect,
-	Shift = Shift,
+	Shift = Shift, Menu = Menu, RoleChips = RoleChips, MarkRoles = MarkRoles,
 }
 
 -- Кнопка рейда: свои рейды или новый. Видна автору рейда и тем, кто может планировать.
@@ -302,6 +395,8 @@ local function Row(i)
 		if not it then return end
 		if it.raid and it.own then
 			ns.SafeCall("groups: my raid", ns.RaidsPane.Open, it.e.id)
+		elseif it.raid and not Shift() then
+			ns.SafeCall("groups: raid card", ns.RaidsPane.Preview, it.key)
 		elseif not Shift() then
 			ns.SafeCall("groups: inspect", Inspect, it.e)
 		elseif not it.own then
@@ -733,6 +828,27 @@ end
 ---------------------------------------------------------------------------
 -- Справа: моё объявление и заявки к нему
 ---------------------------------------------------------------------------
+-- Все действия над заявкой r в меню правого щелчка: те же, что кнопки строки, и осмотр с шёпотом.
+local function ApplicantMenu(r)
+	local key, state, items = r.key, r.state, {}
+	local function Add(text, fn) items[#items + 1] = { text = text, fn = fn } end
+	if state == "new" then
+		Add(L.GROUPS_SIGN, function() Groups.Sign(key) end)
+		Add(L.GROUPS_MENU_SIGN_CALL, function() Groups.Invite(key) end)
+		Add(L.GROUPS_REFUSE, function() Groups.Decline(key) end)
+	elseif state == "signed" then
+		Add(L.GROUPS_CALL, function() Groups.Invite(key) end)
+		Add(L.GROUPS_DROP, function() Groups.Decline(key) end)
+	elseif state == "invited" then
+		Add(L.GROUPS_MENU_CALL_AGAIN, function() Groups.Invite(key) end)
+		Add(L.GROUPS_DROP, function() Groups.Decline(key) end)
+	end
+	local a, who = r.a, r.who
+	Add(L.MENU_INSPECT, function() Inspect(a) end)
+	Add(L.MENU_WHISPER, function() Whisper(who) end)
+	Menu(r, Views.Name(a.name, a.class), items)
+end
+
 local function ApplicantRow(i)
 	local r = applicantRows[i]
 	if r then return r end
@@ -789,8 +905,11 @@ local function ApplicantRow(i)
 	for _, fs in ipairs({ r.name, r.sub }) do
 		if fs.SetWordWrap then fs:SetWordWrap(false) end
 	end
-	r:SetScript("OnClick", function(self)
-		if self.a and not Shift() then
+	r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	r:SetScript("OnClick", function(self, button)
+		if button == "RightButton" then
+			if self.a then ns.SafeCall("groups: applicant menu", ApplicantMenu, self) end
+		elseif self.a and not Shift() then
 			ns.SafeCall("groups: inspect", Inspect, self.a)
 		elseif self.who then
 			ns.SafeCall("groups: whisper", Whisper, self.who)
