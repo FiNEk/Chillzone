@@ -590,6 +590,8 @@ local function NewFrame(c, name)
 	function methods.SetChecked(self, on) self.checked = on and true or false end
 	function methods.GetChecked(self) return self.checked end
 	function methods.SetEnabled(self, on) self.enabled = on and true or false end
+	function methods.SetAlpha(self, alpha) self.alpha = alpha end
+	function methods.GetAlpha(self) return rawget(self, "alpha") or 1 end
 	function methods.AddMessage(self, t, r, g, b)
 		self.lines[#self.lines + 1] = t
 		self.color = { r, g, b }
@@ -626,17 +628,21 @@ local function ModelScene(c, scene)
 		function actor.ClearModel(a) a.display, a.unit, a.worn, a.race = nil, nil, {}, nil end
 		-- c.lateDress — игра догружает свой персонаж после первого раздевания и снова одевает в своё.
 		function actor.IsLoaded(a)
+			if a.strip then a.worn, a.strip = {}, nil end
 			if c.lateDress and a.unit and a.dressed and a.undressed > 0 and not a.late then
 				a.late = true
 				a.worn = { own = true }
 			end
 			return not c.modelStuck
 		end
+		-- c.lateUndress — раздевание игра применяет на следующем кадре (при следующем IsLoaded): надетое в
+		-- том же кадре оно снимает.
 		function actor.Undress(a)
-			a.worn = {}
+			if c.lateUndress then a.strip = true else a.worn = {} end
 			a.undressed = a.undressed + 1
 		end
-		-- c.tryLater = { [номер] = сколько раз «данные грузятся» }, c.tryRefuse = { [номер] = ответ }.
+		-- c.tryLater = { [номер] = сколько раз «данные грузятся» }, c.tryRefuse = { [номер] = ответ };
+		-- c.tryNoStick — на своём персонаже TryOn отвечает успехом, но ничего не надевает.
 		function actor.TryOn(a, link, hand)
 			local id = tonumber(tostring(link):match("^item:(%d+)$"))
 			local later = c.tryLater and c.tryLater[id]
@@ -645,13 +651,22 @@ local function ModelScene(c, scene)
 				return 3
 			end
 			if c.tryRefuse and c.tryRefuse[id] then return c.tryRefuse[id] end
-			if a.unit and not a.dressed then return 0 end
+			if a.unit and (not a.dressed or c.tryNoStick) then return 0 end
 			a.worn[id] = hand or true
 			return 0
 		end
+		-- Облик предмета — номер предмета + 500000 (C_TransmogCollection.GetItemInfo ниже);
+		-- c.sourceNoStick — и так на своём персонаже ничего не надевается.
+		function actor.SetItemTransmogInfo(a, info, slot)
+			local id = info.appearanceID - 500000
+			if a.unit and c.sourceNoStick then return 0 end
+			a.worn[id] = slot == 16 and "MAINHANDSLOT" or slot == 17 and "SECONDARYHANDSLOT" or true
+			return 0
+		end
 		function actor.SetAlpha(a, alpha) a.alpha = alpha end
-		-- Что на модели: номер предмета вместо облика предмета.
+		-- Что на модели: номер предмета вместо облика предмета; c.noTransmogList — игра не говорит.
 		function actor.GetItemTransmogInfoList(a)
+			if c.noTransmogList then return nil end
 			local list = {}
 			for id in pairs(a.worn) do list[#list + 1] = { appearanceID = type(id) == "number" and id or 1 } end
 			return list
@@ -788,6 +803,15 @@ local function Env(c)
 	env.UnitLevel = function() return c.level end
 	-- Облик тела: c.display (по умолчанию 49, человек); c.hideHelm и c.hideCloak — скрытые шлем и плащ.
 	env.C_PlayerInfo = { GetNativeDisplayID = function() return c.display or 49 end }
+	-- Облик предмета для SetItemTransmogInfo: номер предмета + 500000; c.noSource = { [номер] = true } —
+	-- облика нет.
+	env.C_TransmogCollection = {
+		GetItemInfo = function(item)
+			if c.noSource and c.noSource[item] then return nil end
+			return item, item + 500000
+		end,
+	}
+	env.ItemUtil = { CreateItemTransmogInfo = function(source) return { appearanceID = source } end }
 	env.ShowingHelm = function() return not c.hideHelm end
 	env.ShowingCloak = function() return not c.hideCloak end
 	-- Раса и пол: c.race (по умолчанию 1, человек) и c.sex (по умолчанию 2, мужской).
