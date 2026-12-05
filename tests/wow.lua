@@ -585,6 +585,7 @@ local function NewFrame(c, name)
 		if self.scripts.OnEditFocusLost then self.scripts.OnEditFocusLost(self) end
 	end
 	function methods.HasFocus(self) return c.focus == self end
+	function methods.SetCursorPosition(self, n) self.cursor = n end
 	function methods.SetChecked(self, on) self.checked = on and true or false end
 	function methods.GetChecked(self) return self.checked end
 	function methods.SetEnabled(self, on) self.enabled = on and true or false end
@@ -711,6 +712,9 @@ local function Env(c)
 		return CLASS_LOCAL[c.class], c.class
 	end
 	env.UnitLevel = function() return c.level end
+	-- Раса и пол: c.race — номер расы игры (по умолчанию 1, человек), c.sex — 2 или 3.
+	env.UnitRace = function() return "Человек", "Human", c.race or 1 end
+	env.UnitSex = function() return c.sex or 2 end
 	-- Средний уровень предметов: по лучшим с сумками, надетых и для PvP; тест задаёт c.ilvl.
 	env.GetAverageItemLevel = function() return c.ilvl or 0, c.ilvl or 0, c.ilvl or 0 end
 	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
@@ -1170,7 +1174,7 @@ function World:Client(opts)
 	local c = setmetatable({
 		world = self, first = opts.first, surname = opts.surname, realm = opts.realm or "CAMWOWUS2Realm7PvE",
 		faction = opts.faction or "Alliance", guild = opts.guild, rank = opts.rank or 3, class = opts.class or "MAGE",
-		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
+		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, race = opts.race, sex = opts.sex, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
 		chatFilterAPI = opts.chatFilterAPI, noTradeSkill = opts.noTradeSkill, interface = opts.interface,
 		skills = opts.skills, spells = opts.spells, noSpells = opts.noSpells, hideRealm = opts.hideRealm,
 		handlers = {}, filters = {}, printed = {}, joined = {}, joinedById = {},
@@ -1326,7 +1330,8 @@ end
 function World:Reload(old)
 	old:Logout(true)
 	local c = self:Client({ first = old.first, surname = old.surname, realm = old.realm, faction = old.faction,
-		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, db = old.ns.db, reload = true,
+		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, race = old.race, sex = old.sex,
+		db = old.ns.db, reload = true,
 		hideRealm = old.hideRealm })
 	c.joined, c.joinedById, c.nextChan = old.joined, old.joinedById, old.nextChan
 	c.channelDeaf, c.channelRefused = old.channelDeaf, old.channelRefused

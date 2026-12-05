@@ -54,9 +54,10 @@
 -- Расписание рейдов (Raids.lua, после 0.20.1):
 --         G2~R~id~guild~class~level~start~size~cap~t.h.d~min~imin~title~note[~lock] ·
 --         G2~X~id~guild (рейд отменён)
---           id     серверное время, когда рейд запланирован: по нему заявка находит рейд
+--           id     серверное время, когда рейд запланирован: номер рейда у автора (их у него
+--                  до трёх), по нему запись находит рейд
 --           start  серверное время начала, десятичное
---           size   сколько уже записано вместе с автором, cap — сколько всего мест
+--           size   сколько уже в составе вместе с автором (принятые), cap — сколько всего мест
 --           t.h.d  сколько ещё нужно танков, лекарей и бойцов; min и imin — уровень и уровень
 --                  предметов от (0 — любой)
 --           title  и note — свободный текст автора без "~" и "|"
@@ -70,14 +71,17 @@
 --         GS~<S1 с конвертом G2> по GUILD — сохранённый рейд в ответ на GQ: его отдаёт репортёр,
 --         пока автор не в игре. Подпись проверяется как у пакета автора.
 --         GB~id~fp~guild~class~level~t.h.d~note[~ilvl] (запись в рейд заранее, поля — как у GA) ·
---         GC~id (выписаться) · GD~id~A|D|F (ответ автора: записан, вычеркнут, мест нет) — шёпотом
---         напрямую, без реле. Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
+--         GC~id (выписаться) · GD~id~W|A|D|B|F[~role] (ответ автора: ждёт решения, принят ролью
+--         role — t, h или d, отклонена, запись закрыта, мест нет) — шёпотом напрямую, без реле.
+--         Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
 -- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
 --         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
---         EL~class~level~ilvl~slot:item,...
+--         EL~class~level~ilvl~slot:item,...[~race~sex]
 --                                     ответ: класс и уровень ответившего, средний уровень надетых
 --                                     предметов (0 — неизвестен) и надетое по ячейкам игры 1-19 по
---                                     возрастанию: номер ячейки и номер предмета, без чар и суффиксов.
+--                                     возрастанию: номер ячейки и номер предмета, без чар и суффиксов;
+--                                     race — номер расы игры (UnitRace), sex — 2 мужской, 3 женский
+--                                     (UnitSex): по ним зритель рисует модель. Нет их — модели нет.
 --                                     Поля после предметов не мешают: их добавят следующие версии.
 -- Мастера: W1~C~st~guild~class~level~profs~note · W1~X~st~guild (карточка снята)   (после 0.14.2)
 --           st     серверное время последней правки карточки, десятичное
@@ -839,8 +843,8 @@ function Codec.DecodeGearQuery(s)
 	return type(s) == "string" and s:match("^EQ~([%w_-]+)$") or nil
 end
 
--- g: { class, level, ilvl, items = { [ячейка] = номер предмета } }. Пустые и неверные ячейки не
--- пишутся. Все 19 ячеек с семизначными номерами — 222 байта.
+-- g: { class, level, ilvl, items = { [ячейка] = номер предмета }, race, sex }. Пустые и неверные
+-- ячейки не пишутся. Все 19 ячеек с семизначными номерами, раса и пол — 227 байт.
 function Codec.EncodeGear(g)
 	local items = {}
 	for slot = 1, Codec.GEAR_SLOTS do
@@ -849,14 +853,19 @@ function Codec.EncodeGear(g)
 			items[#items + 1] = slot .. ":" .. item
 		end
 	end
-	return ("EL~%s~%d~%d~%s"):format(classCode(g.class), bounded(g.level, 0, 255), ilvlOf(g.ilvl), concat(items, ","))
+	local race, sex = tonumber(g.race), tonumber(g.sex)
+	local tail = ""
+	if race and race >= 1 and race <= 99 and race == floor(race) and (sex == 2 or sex == 3) then
+		tail = ("~%d~%d"):format(race, sex)
+	end
+	return ("EL~%s~%d~%d~%s"):format(classCode(g.class), bounded(g.level, 0, 255), ilvlOf(g.ilvl), concat(items, ",")) .. tail
 end
 
--- { class, level, ilvl, items = { [ячейка] = номер } } или nil; ilvl нет, если он неизвестен.
--- Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают весь ответ.
+-- { class, level, ilvl, items = { [ячейка] = номер }, race, sex } или nil; ilvl, race и sex нет, если
+-- они неизвестны. Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают весь ответ.
 function Codec.DecodeGear(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
-	local class, level, ilvl, body = s:match("^EL~(%u?%u?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)")
+	local class, level, ilvl, body, after = s:match("^EL~(%u?%u?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)()")
 	if not class then return nil end
 	local items = {}
 	for entry in body:gmatch("[^,]+") do
@@ -866,7 +875,12 @@ function Codec.DecodeGear(s)
 		items[slot] = item
 	end
 	ilvl = tonumber(ilvl)
-	return { class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items }
+	local race, sex = s:match("^~(%d%d?)~([23])", after)
+	race = tonumber(race)
+	return {
+		class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items,
+		race = race and race > 0 and race or nil, sex = race and race > 0 and tonumber(sex) or nil,
+	}
 end
 
 ---------------------------------------------------------------------------
@@ -976,16 +990,20 @@ function Codec.DecodeRaidLeave(s)
 	return groupId(type(s) == "string" and s:match("^GC~(%d+)"))
 end
 
--- Ответ автора рейда на запись: A — записан, D — вычеркнут, F — мест нет.
-function Codec.EncodeRaidReply(id, answer)
-	return ("GD~%d~%s"):format(id, answer)
+-- Ответ автора рейда на запись: W — ждёт решения, A — принят ролью role ("t", "h" или "d"), D —
+-- отклонена (можно записаться снова), B — запись в этот рейд закрыта, F — мест нет.
+function Codec.EncodeRaidReply(id, answer, role)
+	local tail = answer == "A" and type(role) == "string" and role:find("^[thd]$") and ("~" .. role) or ""
+	return ("GD~%d~%s"):format(id, answer) .. tail
 end
 
+-- Номер рейда, ответ и роль (только у A, может не быть) или nil.
 function Codec.DecodeRaidReply(s)
-	local rawId, answer = (type(s) == "string" and s or ""):match("^GD~(%d+)~([ADF])")
+	local rawId, answer, rest = (type(s) == "string" and s or ""):match("^GD~(%d+)~([WADBF])(.*)$")
 	local id = groupId(rawId)
 	if not id then return nil end
-	return id, answer
+	local role = answer == "A" and rest:match("^~([thd])") or nil
+	return id, answer, role
 end
 
 ---------------------------------------------------------------------------

@@ -235,9 +235,9 @@ Pane.UI = {
 	Shift = Shift,
 }
 
--- Кнопка рейда: свой рейд или новый. Видна автору рейда и тем, кто может планировать.
+-- Кнопка рейда: свои рейды или новый. Видна автору рейда и тем, кто может планировать.
 local function RaidButton(b)
-	local mine = ns.Raids.Mine() ~= nil
+	local mine = #ns.Raids.Mine() > 0
 	b:SetShown(mine or ns.Raids.CanPlan())
 	b:SetText(mine and L.RAIDS_MINE_BUTTON or L.RAIDS_PLAN)
 end
@@ -302,7 +302,7 @@ local function Row(i)
 		if Shift() then
 			ns.SafeCall("groups: inspect", Inspect, it.e)
 		elseif it.raid and it.own then
-			ns.SafeCall("groups: my raid", ns.RaidsPane.Open)
+			ns.SafeCall("groups: my raid", ns.RaidsPane.Open, it.e.id)
 		elseif not it.own then
 			ns.SafeCall("groups: whisper", Whisper, it.e.name)
 		end

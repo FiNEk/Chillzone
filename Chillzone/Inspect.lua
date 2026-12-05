@@ -1,7 +1,7 @@
 -- Chillzone: осмотр снаряжения игрока объединения. Игра показывает чужое снаряжение только
 -- рядом с ним, а участники объединения разбросаны по миру. Поэтому зритель шепчет просьбу EQ
--- самому игроку, а тот отвечает EL: номерами надетых предметов по ячейкам. Чар и суффиксов в
--- ответе нет — ссылка предмета на Forever приходит без кодов (проверено в игре).
+-- самому игроку, а тот отвечает EL: номерами надетых предметов по ячейкам, расой и полом. Чар и
+-- суффиксов в ответе нет — ссылка предмета на Forever приходит без кодов (проверено в игре).
 -- Отвечает клиент только участнику с действующим сертификатом объединения, как в Online.lua.
 -- Ответ — заявление ответившего: он не подписан и принимается только от того, кого спросили.
 -- Своё снаряжение читается сразу, без шёпота.
@@ -41,7 +41,20 @@ function Inspect.Mine()
 	end
 	local _, class = UnitClass("player")
 	local ilvl = ns.Groups.MyIlvl()
-	return { class = class, level = UnitLevel("player") or 0, ilvl = ilvl > 0 and ilvl or nil, items = items }
+	-- Раса и пол — для модели у зрителя.
+	local race, sex
+	if type(UnitRace) == "function" then
+		local ok, _, _, id = pcall(UnitRace, "player")
+		race = ok and tonumber(id) or nil
+	end
+	if type(UnitSex) == "function" then
+		local ok, v = pcall(UnitSex, "player")
+		sex = ok and tonumber(v) or nil
+	end
+	return {
+		class = class, level = UnitLevel("player") or 0, ilvl = ilvl > 0 and ilvl or nil, items = items, race = race,
+		sex = (sex == 2 or sex == 3) and sex or nil,
+	}
 end
 
 -- Что показать об игроке: { state, gear, at }. state: "self" — своё, "ok" — получено, "wait" —

@@ -18,7 +18,7 @@ local function Build()
 	c.K = w:Client({ first = "Карл", surname = "Великий", guild = "Чиллзон", rank = 0, class = "PALADIN", level = 60, ilvl = 61,
 		gear = { [1] = 12640, [16] = 3104 } })
 	c.V = w:Client({ first = "Вера", surname = "Верная", guild = "Чиллзон Север", rank = 0, class = "DRUID", level = 22, ilvl = 52,
-		gear = { [1] = 12640, [5] = 2852, [7] = 2854, [16] = 3104 } })
+		gear = { [1] = 12640, [5] = 2852, [7] = 2854, [16] = 3104 }, race = 4, sex = 3 })
 	c.B = w:Client({ first = "Борис", surname = "Быстрый", guild = "Чиллзон Север", rank = 1, class = "PRIEST", level = 21 })
 	c.X = w:Client({ first = "Хитрый", surname = "Чужак", guild = "Чужаки", rank = 0, class = "ROGUE", level = 30 })
 	w:Run(30)
@@ -73,6 +73,15 @@ T.test("inspect codec: просьба и ответ читаются обрат�
 	-- Неизвестный уровень предметов и пустое снаряжение.
 	local bare = Codec.DecodeGear(Codec.EncodeGear({ class = "MAGE", level = 5, items = {} }))
 	T.same(bare, { class = "MAGE", level = 5, items = {} })
+	-- Раса и пол — для модели, хвостом после предметов; неверные не пишутся.
+	msg = Codec.EncodeGear({ class = "DRUID", level = 22, items = { [1] = 12640 }, race = 4, sex = 3 })
+	T.eq(msg, "EL~DR~22~0~1:12640~4~3")
+	T.same(Codec.DecodeGear(msg), { class = "DRUID", level = 22, items = { [1] = 12640 }, race = 4, sex = 3 })
+	T.eq(Codec.EncodeGear({ class = "DRUID", level = 22, items = {}, race = 4, sex = 1 }), "EL~DR~22~0~", "пол неизвестен")
+	T.eq(Codec.EncodeGear({ class = "DRUID", level = 22, items = {}, race = 100, sex = 2 }), "EL~DR~22~0~", "раса не номер игры")
+	T.same(Codec.DecodeGear("EL~DR~22~0~1:5~0~2"), { class = "DRUID", level = 22, items = { [1] = 5 } }, "раса 0")
+	T.same(Codec.DecodeGear("EL~DR~22~0~1:5~4~3~новое"), { class = "DRUID", level = 22, items = { [1] = 5 }, race = 4, sex = 3 },
+		"поля после пола не мешают")
 	-- Неверные ячейки и номера не пишутся.
 	T.eq(Codec.EncodeGear({ class = "MAGE", level = 5, items = { [0] = 5, [20] = 7, [3] = 0, [4] = 1.5, [2] = 10000000, [9] = 77 } }),
 		"EL~MA~5~0~9:77")
@@ -82,8 +91,9 @@ T.test("inspect codec: все 19 ячеек умещаются, испорчен
 	local Codec = codec()
 	local items = {}
 	for slot = 1, Codec.GEAR_SLOTS do items[slot] = 9999990 + (slot % 10) end
-	local msg = Codec.EncodeGear({ class = "DEATHKNIGHT", level = 255, ilvl = 999, items = items })
+	local msg = Codec.EncodeGear({ class = "DEATHKNIGHT", level = 255, ilvl = 999, items = items, race = 99, sex = 3 })
 	T.ok(#msg <= 255, "длина " .. #msg)
+	T.eq(Codec.DecodeGear(msg).race, 99)
 	T.same(Codec.DecodeGear(msg).items, items)
 	-- Поля следующих версий после предметов ответ не ломают.
 	T.same(Codec.DecodeGear("EL~WA~60~58~1:100~новое поле").items, { [1] = 100 })
@@ -127,7 +137,8 @@ T.test("inspect: снаряжение игрока другой гильдии �
 	w:Run(5)
 	local st = I.Get("Вера Верная")
 	T.eq(st.state, "ok")
-	T.same(st.gear, { class = "DRUID", level = 22, ilvl = 52, items = { [1] = 12640, [5] = 2852, [7] = 2854, [16] = 3104 } })
+	T.same(st.gear, { class = "DRUID", level = 22, ilvl = 52, items = { [1] = 12640, [5] = 2852, [7] = 2854, [16] = 3104 },
+		race = 4, sex = 3 })
 	T.eq(#Sent(w, "EQ", from), 1, "одна просьба")
 	T.eq(#Sent(w, "EL", from), 1, "один ответ")
 	for _, e in ipairs(Sent(w, "EL", from)) do T.eq(e.dist, "WHISPER") end
@@ -150,7 +161,7 @@ T.test("inspect: снаряжение игрока другой гильдии �
 	from = #w.log + 1
 	st = c.K.ns.Inspect.Get("Карл Великий")
 	T.eq(st.state, "self")
-	T.same(st.gear, { class = "PALADIN", level = 60, ilvl = 61, items = { [1] = 12640, [16] = 3104 } })
+	T.same(st.gear, { class = "PALADIN", level = 60, ilvl = 61, items = { [1] = 12640, [16] = 3104 }, race = 1, sex = 2 })
 	T.ok(c.K.ns.Inspect.Ask("Карл Великий"))
 	T.eq(#Sent(w, "EQ", from), 0)
 	for name, cl in pairs(c) do NoErrors(cl, name) end
@@ -243,8 +254,10 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(p.frame.name:GetText():find("Вера Верная", 1, true))
 	T.eq(p.frame.status:GetText(), L.INSPECT_WAIT)
 	T.no(p.frame.ask:IsShown(), "пока ждём, кнопки нет")
+	T.no(p.model:IsShown(), "пока ждём, модели нет")
 	w:Run(5)
 	T.eq(p.frame.ilvl.text:GetText(), L.GROUPS_ILVL:format(52))
+	T.ok(p.model:IsShown(), "модель по расе и полу из ответа")
 	T.eq(p.items[1], 12640, "голова")
 	T.eq(p.slots[1].icon:GetTexture(), 130000 + 12640, "значок предмета")
 	T.no(p.items[2], "шеи нет")
@@ -255,6 +268,7 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(Tip(c.K, p.slots[1]):find("Шлем львиного сердца", 1, true), "подсказка предмета")
 	T.ok(p.frame.ask:IsShown(), "можно спросить снова")
 	T.eq(p.box:GetText(), VERA_URL, "ссылка на армори")
+	T.eq(p.box.cursor, 0, "поле показывает начало ссылки")
 	T.ok(p.frame.armory:IsShown())
 	-- Поле только для чтения.
 	p.box:SetText("что-то своё")
@@ -266,7 +280,8 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(f.own:IsShown())
 	T.no(c.K.ns.InspectPane.Target())
 
-	-- Заявка Бориса: значок осмотра в строке заявки.
+	-- Заявка Бориса: значок осмотра в строке заявки. Его игра не называет расу — модели нет.
+	c.B.env.UnitRace = nil
 	T.ok(c.B.ns.Groups.Apply(c.B.ns.Util.Key("Карл Великий"), { t = 0, h = 1, d = 0 }, ""))
 	w:Run(5)
 	local applicant
@@ -280,6 +295,7 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(p.frame.info:GetText():find("Чиллзон Север", 1, true), "гильдия из заявки: " .. p.frame.info:GetText())
 	w:Run(5)
 	T.eq(p.frame.ilvl.text:GetText(), "", "уровень предметов Бориса неизвестен")
+	T.no(p.model:IsShown(), "без расы модели нет")
 	-- Ушли с вкладки — кукла закрылась.
 	c.K.ns.UI.Toggle("census")
 	T.no(c.K.ns.InspectPane.Target())
@@ -299,6 +315,7 @@ T.test("inspect pane: щелчок по своему ilvl — своё снар�
 	T.ok(f.inspect:IsShown())
 	T.no(f.idle:IsShown())
 	T.eq(p.frame.status:GetText(), L.INSPECT_SELF)
+	T.ok(p.model:IsShown(), "своя модель")
 	T.no(p.frame.ask:IsShown(), "своё не переспрашивают")
 	T.eq(p.items[7], 2854)
 	T.eq(p.box:GetText(), VERA_URL)

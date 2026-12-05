@@ -127,6 +127,8 @@ read_globals = {
 	"UnitGUID",
 	"UnitIsGroupLeader",
 	"UnitLevel",
+	"UnitRace",
+	"UnitSex",
 
 	-- фреймы, шрифты и константы
 	"ACTIVE_CHAT_EDIT_BOX",

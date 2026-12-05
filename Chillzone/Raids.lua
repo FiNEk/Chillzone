@@ -1,19 +1,21 @@
 -- Chillzone: расписание рейдов. Глава, офицер или связной («Ветеран») гильдии объединения
--- заранее объявляет рейд: что, когда, кого ищем. Рейд живёт отдельно от обычного объявления
--- (Groups.lua): у автора одно объявление и один рейд.
+-- заранее объявляет рейд: что, когда, кого ищем. Рейды живут отдельно от обычного объявления
+-- (Groups.lua): у автора одно объявление и до RAIDS_MINE рейдов, у каждого свой номер (id).
 --
 -- Рейд G2 подписывается и расходится, как карточка мастера, только в конверте строки чата
 -- (Codec.WrapRaid): S1 по GUILD своей гильдии и через реле остальным (режим P). Реле, репортёры и
 -- чат 0.20.1 и старше пересылают конверт как строку и молча отбрасывают. Право планировать —
 -- роль в сертификате подписи (глава, офицер, связной), подтверждённая не раньше AUTH_ROLE_TTL до
--- подписи: подпись рядового получатели отбрасывают. Порядок пакетов автора — по времени и номеру
--- подписи S1, отменённый рейд (X) старым пакетом не вернуть.
+-- подписи: подпись рядового получатели отбрасывают. Рейд у получателя — по ключу «автор#номер»
+-- (Raids.Key); порядок пакетов одного рейда — по времени и номеру подписи S1, отменённый рейд (X)
+-- старым пакетом не вернуть. Рейдов одного автора получатель держит не больше RAIDS_MINE: лишний
+-- вытесняет тот, что дольше всех не повторялся (его отмена не дошла).
 --
 -- Получатели хранят рейд в ns.store до начала и ещё RAIDS_AFTER: он виден и после /reload, и
 -- когда автор не в игре. Вошедший просит объявления запросом GQ (Groups.lua): автор повторяет
--- свой рейд, а репортёр отдаёт сохранённые рейды тех, кто не в игре, пакетом GS по GUILD —
--- подписанным пакетом автора, который получатель проверяет как обычно. Автор повторяет рейд раз в
--- RAIDS_EVERY минут и после входа.
+-- свои рейды, а репортёр отдаёт сохранённые рейды тех, кто не в игре, пакетом GS по GUILD —
+-- подписанным пакетом автора, который получатель проверяет как обычно. Автор повторяет каждый
+-- рейд раз в RAIDS_EVERY минут и после входа.
 --
 -- Сохранение: рейд, в названии которого есть название сохранения автора (GetSavedInstanceInfo),
 -- несёт номер инстанса и сохранения. Номер игроку не показывается: по нему клиент сравнивает
@@ -23,14 +25,16 @@
 -- у себя, по сети имена не идут). У своего рейда автор видит прошлый состав этого подземелья и
 -- зовёт тех, кто в игре, одной кнопкой. Приглашение — только из щелчка.
 --
--- Запись заранее: игрок записывается в рейд шёпотом автору (GB, как заявка GA в группу), автор
--- записывает сразу и отвечает GD (A — записан, F — мест нет; вычеркнутому — D). Записавшихся
--- автор хранит в своём рейде (ns.char.raids.mine.signups) до конца рейда, их число уходит в G2.
--- Автора нет в игре — запись ждёт у игрока (ns.char.raids.signed) и уходит, когда автор повторит
--- рейд по GUILD или через реле; так же ждёт выписка GC. Шёпот автору, которого нет в игре, сервер
--- отправляет, а затем отвечает «нет в игре» (WHISPER_UNAVAILABLE): ушедшая запись снова ждёт, а
--- выписка снимается у себя только через RAIDS_SIGN_LOST без такого ответа. Позвать записанных —
--- одной кнопкой.
+-- Запись заранее: игрок записывается в рейд шёпотом автору (GB, как заявка GA в группу). Запись
+-- ждёт решения автора (ответ GD W) и места не занимает. Автор принимает игрока одной из его ролей
+-- (A с ролью): тот занимает место, а «кого ищем» этой роли у всех становится на одного меньше;
+-- отклоняет (D — записаться снова можно) или закрывает ему запись в этот рейд (B). Мест нет — F.
+-- Записавшихся автор хранит в своём рейде (ns.char.raids.mine[i].signups) до конца рейда, число
+-- принятых уходит в G2. Автора нет в игре — запись ждёт у игрока (ns.char.raids.signed) и уходит,
+-- когда автор повторит рейд по GUILD или через реле; так же ждёт выписка GC. Шёпот автору, которого
+-- нет в игре, сервер отправляет, а затем отвечает «нет в игре» (WHISPER_UNAVAILABLE): ушедшая запись
+-- снова ждёт, а выписка снимается у себя только через RAIDS_SIGN_LOST без такого ответа. Позвать
+-- принятых — одной кнопкой.
 local ADDON, ns = ...
 
 local U = ns.Util
@@ -43,25 +47,39 @@ ns.Raids = Raids
 
 Raids.CAPS = { 10, 20, 25, 40 }
 Raids.PLANNERS = { leader = true, officer = true, rank = true }
+-- «Кого ищем» по умолчанию для числа мест: без автора, танки, лекари, бойцы.
+Raids.NEED = {
+	[10] = { t = 2, h = 2, d = 5 }, [20] = { t = 2, h = 4, d = 13 }, [25] = { t = 2, h = 5, d = 17 },
+	[40] = { t = 3, h = 8, d = 28 },
+}
 
-local saved -- ns.char.raids: { mine, sentAt, rosters = { [название подземелья] = { name, at, members } } }
-local store -- ns.store.raids: { list = { [ключ автора] = рейд }, closed = { [ключ автора] = { at, seq } } }
-local myWire -- последний подписанный пакет моего рейда: им отвечаю на GQ
-local sealing, dirty = false, false
-local firstAt -- после входа свой рейд уходит не раньше
+-- saved = ns.char.raids: { mine = { рейд, ... } по времени сбора, rosters = { [название подземелья] =
+-- { name, at, members } }, signed = { [ключ рейда] = моя запись } }. Свой рейд: { id, guild, title,
+-- start, cap, need = { t, h, d }, min, minIlvl, note, lock, sentAt, signups = { запись, ... },
+-- banned = { [ключ игрока] = { name, class } } }; need — сколько всего каждой роли нужно без автора.
+local saved
+local store -- ns.store.raids: { list = { [ключ рейда] = рейд }, closed = { [ключ рейда] = { at, seq } } }
+local wires = {} -- [номер своего рейда] = последний подписанный пакет: им отвечаю на GQ
+local sealing, dirty = {}, {} -- [номер своего рейда]: идёт подпись; есть правка, которой ещё нет у остальных
+local firstAt -- после входа свои рейды уходят не раньше
 local lastPlan = -1e9
 local lastServe, lastServeMine = -1e9, -1e9
 local saves = {} -- мои сохранения в рейдах: { name, id, instance, progress, total, reset }
 local told = {} -- [ключ автора] = true: в журнал уже написано, что его рейд не принят без права
 local guildKey -- гильдия, при которой собрано расписание
-local heard = {} -- [ключ игрока] = когда автор слышал его запись: повтор чаще RAIDS_SIGN_GAP / 2 не слушаю
-local lastSign, signing = {}, {} -- [ключ автора]: когда уходила моя запись; запись в очереди отправки
+local heard = {} -- [ключ игрока#номер рейда] = когда автор слышал запись: повтор чаще RAIDS_SIGN_GAP / 2 не слушаю
+local lastSign, signing = {}, {} -- [ключ рейда]: когда уходила моя запись; запись в очереди отправки
 local SendSignup -- отдать автору ждущую запись (ниже, в «Запись заранее»)
 
 Raids.stats = { heard = 0, stale = 0, rights = 0, served = 0 }
 
 local function Changed()
 	ns.Fire("GROUPS")
+end
+
+-- Ключ рейда: автор и номер рейда.
+function Raids.Key(author, id)
+	return tostring(author) .. "#" .. tostring(id)
 end
 
 local function Stamp(wire)
@@ -85,6 +103,10 @@ local function Matches(title, place)
 	return n ~= "" and t:find(n, 1, true) ~= nil
 end
 
+local function Sum(r)
+	return (r.t or 0) + (r.h or 0) + (r.d or 0)
+end
+
 ---------------------------------------------------------------------------
 -- Право планировать
 ---------------------------------------------------------------------------
@@ -98,6 +120,60 @@ end
 -- Могу ли я планировать рейды: моё звание в гильдии и сертификат.
 function Raids.CanPlan()
 	return Raids.PLANNERS[ns.MyTrust() or ""] == true
+end
+
+---------------------------------------------------------------------------
+-- Мои рейды: доступ
+---------------------------------------------------------------------------
+-- Мои рейды по времени сбора.
+function Raids.Mine()
+	return saved and saved.mine or {}
+end
+
+-- Мой рейд с номером id или nil.
+function Raids.MyRaid(id)
+	for i, r in ipairs(saved and saved.mine or {}) do
+		if r.id == id then return r, i end
+	end
+end
+
+local function SortMine()
+	table.sort(saved.mine, function(a, b)
+		if a.start ~= b.start then return a.start < b.start end
+		return a.id < b.id
+	end)
+end
+
+-- Сколько в рейде id вместе с автором: автор и принятые.
+function Raids.Size(id)
+	local raid = Raids.MyRaid(id)
+	local n = 1
+	for _, s in ipairs(raid and raid.signups or {}) do
+		if s.state == "accepted" then n = n + 1 end
+	end
+	return n
+end
+
+-- Кого ещё ищем в моём рейде: need без принятых по их ролям.
+function Raids.Left(id)
+	local raid = Raids.MyRaid(id)
+	if not raid then return { t = 0, h = 0, d = 0 } end
+	local left = { t = raid.need.t, h = raid.need.h, d = raid.need.d }
+	for _, s in ipairs(raid.signups) do
+		if s.state == "accepted" and left[s.as] then left[s.as] = math.max(0, left[s.as] - 1) end
+	end
+	return left
+end
+
+-- Сколько записей во всех моих рейдах ждёт моего решения.
+function Raids.Waiting()
+	local n = 0
+	for _, r in ipairs(saved and saved.mine or {}) do
+		for _, s in ipairs(r.signups) do
+			if s.state == "pending" then n = n + 1 end
+		end
+	end
+	return n
 end
 
 ---------------------------------------------------------------------------
@@ -130,16 +206,16 @@ local function SaveFor(title)
 	end
 end
 
--- Сохранение моего рейда: моё сохранение в его подземелье. true — изменилось.
-local function RefreshLock()
-	local mine = saved and saved.mine
-	if not mine then return false end
-	local s = SaveFor(mine.title)
-	local lock = s and { instance = s.instance, id = s.id, progress = s.progress, total = s.total } or nil
-	local old = mine.lock
-	if Codec.EncodeRaidLock(old) == Codec.EncodeRaidLock(lock) then return false end
-	mine.lock = lock
-	return true
+-- Сохранения моих рейдов: моё сохранение в их подземелье. Изменившиеся уйдут правкой.
+local function RefreshLocks()
+	for _, raid in ipairs(saved and saved.mine or {}) do
+		local s = SaveFor(raid.title)
+		local lock = s and { instance = s.instance, id = s.id, progress = s.progress, total = s.total } or nil
+		if Codec.EncodeRaidLock(raid.lock) ~= Codec.EncodeRaidLock(lock) then
+			raid.lock = lock
+			dirty[raid.id] = true
+		end
+	end
 end
 
 -- Я и рейд e: "in" — сохранён в этом же рейде, "other" — в другом рейде того же подземелья, nil —
@@ -168,7 +244,7 @@ end
 local function SavesUpdated()
 	local before = SavesText(saves)
 	saves = ReadSaves()
-	if RefreshLock() then dirty = true end
+	RefreshLocks()
 	-- Прошлый состав живёт, пока живо сохранение: подземелье сброшено — состав уже не тот.
 	if saved then
 		local now = ns.ServerTime()
@@ -201,20 +277,43 @@ local function Furthest()
 	return key
 end
 
+-- Рейды автора в хранилище: число и тот, что дольше всех не повторялся.
+local function ByAuthor(author)
+	local n, stale
+	n = 0
+	for k, e in pairs(store.list) do
+		if e.author == author then
+			n = n + 1
+			if not stale or Newer(store.list[stale].at, store.list[stale].seq, e) then stale = k end
+		end
+	end
+	return n, stale
+end
+
+-- Моя запись в рейд автора снята: рейд отменён.
+local function Cancelled(rkey)
+	local s = saved and saved.signed[rkey]
+	if not s then return false end
+	saved.signed[rkey] = nil
+	if s.state == "signed" or s.state == "sent" or s.state == "pending" then ns.Print(L.RAIDS_CANCELLED, s.title) end
+	return true
+end
+
 function Raids.Receive(msg, _, dist, ctx)
 	if dist ~= "GUILD" and dist ~= "RELAY" and dist ~= "STORE" then return end
 	local c = ctx and ctx.authenticated and ctx.certificate
 	if not c or not store or not ns.IsMember() then return end
 	local r = Codec.DecodeRaid(msg)
 	if not r or not U.IsMemberGuild(r.guild) then return end
-	local key, name = c.key, U.Display(c.name)
-	if not key or key == ns.myKey or U.GuildKey(c.guild) ~= U.GuildKey(r.guild) then return end
+	local author, name = c.key, U.Display(c.name)
+	if not author or author == ns.myKey or U.GuildKey(c.guild) ~= U.GuildKey(r.guild) then return end
 	local own, theirs = U.GuildKey(ns.MyGuild()), U.GuildKey(r.guild)
 	if dist == "GUILD" and theirs ~= own then return end -- по GUILD пишут только согильдийцы
 	if dist == "RELAY" and theirs == own then return end -- своя гильдия приходит напрямую
 	local at, seq = Stamp(ctx.wire)
 	if not at then return end
 	Raids.stats.heard = Raids.stats.heard + 1
+	local key = Raids.Key(author, r.id)
 	local old = store.list[key]
 	if not Newer(at, seq, store.closed[key]) or not Newer(at, seq, old) then
 		Raids.stats.stale = Raids.stats.stale + 1
@@ -223,12 +322,8 @@ function Raids.Receive(msg, _, dist, ctx)
 	local via = dist == "GUILD" and "своя гильдия" or dist == "RELAY" and "реле" or "сохранённый"
 	if r.mode == "X" then
 		store.closed[key] = { at = at, seq = seq }
-		local s = saved and saved.signed[key]
-		if s and s.id == r.id then
-			saved.signed[key] = nil
-			if s.state == "signed" or s.state == "sent" then ns.Print(L.RAIDS_CANCELLED, s.title) end
-		end
-		if Drop(key) or s then
+		local gone = Cancelled(key)
+		if Drop(key) or gone then
 			ns.Log("рейды: %s <%s> отменил рейд (%s)", name, r.guild, via)
 			Changed()
 		end
@@ -236,33 +331,44 @@ function Raids.Receive(msg, _, dist, ctx)
 	end
 	if not Planner(c, at) then
 		Raids.stats.rights = Raids.stats.rights + 1
-		if not told[key] then
-			told[key] = true
+		if not told[author] then
+			told[author] = true
 			ns.Log("рейды: рейд %s <%s> не принят: в подписи нет роли главы, офицера или связного (%s)", name, r.guild, via)
 		end
 		return
 	end
-	if ns.store.ignore[key] then
-		if Drop(key) then Changed() end
+	if ns.store.ignore[author] then
+		local any = false
+		for k, e in pairs(store.list) do
+			if e.author == author then any = Drop(k) or any end
+		end
+		if any then Changed() end
 		return
 	end
 	if ns.ServerTime() >= r.start + C.RAIDS_AFTER then return end
-	if not old and Count() >= C.RAIDS_MAX then
-		local far = Furthest()
-		if not far or store.list[far].start <= r.start then return end
-		Drop(far)
-	end
-	if not old or old.id ~= r.id then
+	if not old then
+		-- У автора больше рейдов, чем бывает: отмена прежнего не дошла.
+		local n, stale = ByAuthor(author)
+		if n >= C.RAIDS_MINE and stale then
+			local e = store.list[stale]
+			if not Newer(at, seq, e) then return end
+			ns.Log("рейды: рейд %s «%s» вытеснен его новым рейдом", name, e.title)
+			Cancelled(stale)
+			Drop(stale)
+		end
+		if Count() >= C.RAIDS_MAX then
+			local far = Furthest()
+			if not far or store.list[far].start <= r.start then return end
+			Drop(far)
+		end
 		ns.Log("рейды: рейд %s <%s> принят (%s)", name, r.guild, via)
 	end
-	r.key, r.name, r.at, r.seq, r.wire, r.cert = key, name, at, seq, ctx.wire, c.raw
+	r.key, r.author, r.name, r.at, r.seq, r.wire, r.cert = key, author, name, at, seq, ctx.wire, c.raw
 	store.list[key] = r
 	-- Автор только что подписал рейд, значит он в игре: отдать ему ждущую запись или выписку. Через
 	-- реле его собственных сообщений не слышно, поэтому прежний ответ сервера «нет в игре» снимается.
 	local s = saved and saved.signed[key]
-	if s and s.id ~= r.id then
-		saved.signed[key] = nil -- у автора другой рейд: прежняя запись к нему не относится
-	elseif s and dist ~= "STORE" and ns.ServerTime() - at <= C.RAIDS_SIGN_FRESH
+	if s and dist ~= "STORE" and ns.ServerTime() - at <= C.RAIDS_SIGN_FRESH
 		and (s.state == "queued" or (s.state == "leaving" and not s.goneAt)
 		or (s.state == "sent" and ns.ServerTime() - (s.sentAt or 0) >= C.RAIDS_SIGN_RETRY)) then
 		ns.Comm.Reachable(name)
@@ -306,11 +412,11 @@ function Raids.Shown(e, only)
 end
 
 -- Рейды других, которые ещё не прошли: гильдия в объединении, автор не в игноре. По времени сбора,
--- без своего рейда. only — фильтры доски (Raids.Shown), nil — все.
+-- без своих рейдов. only — фильтры доски (Raids.Shown), nil — все.
 function Raids.List(only)
 	local out, now = {}, ns.ServerTime()
-	for key, e in pairs(store and store.list or {}) do
-		if U.IsMemberGuild(e.guild) and not ns.store.ignore[key] and now < e.start + C.RAIDS_AFTER
+	for _, e in pairs(store and store.list or {}) do
+		if U.IsMemberGuild(e.guild) and not ns.store.ignore[e.author] and now < e.start + C.RAIDS_AFTER
 			and Raids.Shown(e, only) then
 			out[#out + 1] = e
 		end
@@ -322,21 +428,22 @@ function Raids.List(only)
 	return out
 end
 
+-- Рейд другого по ключу рейда (Raids.Key).
 function Raids.Get(key)
 	return store and store.list[key]
 end
 
--- Сколько рейдов в расписании, считая свой.
+-- Сколько рейдов в расписании, считая свои.
 function Raids.Count()
-	return #Raids.List() + (Raids.Mine() and 1 or 0)
+	return #Raids.List() + #Raids.Mine()
 end
 
--- Согильдиец, которого нет в свежем ростере, ушёл из гильдии: его рейд не показывается.
+-- Согильдиец, которого нет в свежем ростере, ушёл из гильдии: его рейды не показываются.
 ns.On("ROSTER", function()
 	if not store or not ns.Roster.Fresh() then return end
 	local own, changed = U.GuildKey(ns.MyGuild()), false
 	for key, e in pairs(store.list) do
-		if U.GuildKey(e.guild) == own and ns.Roster.byKey[key] == nil then
+		if U.GuildKey(e.guild) == own and ns.Roster.byKey[e.author] == nil then
 			ns.Log("рейды: рейд %s <%s> убран: его нет в ростере", e.name, e.guild)
 			Drop(key)
 			changed = true
@@ -346,58 +453,53 @@ ns.On("ROSTER", function()
 end)
 
 ---------------------------------------------------------------------------
--- Мой рейд
+-- Мои рейды: рассылка и правка
 ---------------------------------------------------------------------------
-function Raids.Mine()
-	return saved and saved.mine
-end
-
--- Сколько записано вместе с автором.
-function Raids.Size()
-	local mine = saved and saved.mine
-	return 1 + (mine and #mine.signups or 0)
-end
-
-local function Seal(msg, prio, done)
+local function Seal(id, msg, prio, done)
 	local inner = msg and Codec.WrapRaid(msg)
 	if not inner then return false, "failed" end
 	return ns.Security.Seal(inner, function(wire, failed)
 		if wire then
-			ns.Comm.Send("GUILD", wire, { prio = prio, key = "raids:mine" })
+			ns.Comm.Send("GUILD", wire, { prio = prio, key = "raids:" .. id })
 			ns.Relay.Out("P", wire)
 		end
 		done(wire, failed)
 	end)
 end
 
-local function Broadcast(prio)
-	local mine, guild = saved and saved.mine, ns.MyGuild()
-	if not mine or not guild then return false, "failed" end
+local function Broadcast(raid, prio)
+	local guild = ns.MyGuild()
+	if not raid or not guild then return false, "failed" end
 	local _, class = UnitClass("player")
+	local id = raid.id
 	local msg = Codec.EncodeRaid({
-		mode = "R", id = mine.id, guild = guild, class = class, level = UnitLevel("player") or 0, start = mine.start,
-		size = Raids.Size(), cap = mine.cap, roles = mine.roles, min = mine.min, minIlvl = mine.minIlvl,
-		title = mine.title, note = mine.note, lock = mine.lock,
+		mode = "R", id = id, guild = guild, class = class, level = UnitLevel("player") or 0, start = raid.start,
+		size = Raids.Size(id), cap = raid.cap, roles = Raids.Left(id), min = raid.min, minIlvl = raid.minIlvl,
+		title = raid.title, note = raid.note, lock = raid.lock,
 	})
-	local id, first = mine.id, myWire == nil
-	sealing, dirty = true, false
-	local ok, why = Seal(msg, prio, function(wire, failed)
-		sealing = false
-		if not saved.mine or saved.mine.id ~= id then return end -- отменили, пока шла подпись
+	local first = wires[id] == nil
+	sealing[id], dirty[id] = true, nil
+	local ok, why = Seal(id, msg, prio, function(wire, failed)
+		sealing[id] = nil
+		if not Raids.MyRaid(id) then return end -- отменили, пока шла подпись
 		if not wire then
-			dirty = true
-			ns.Log("рейды: свой рейд не подписан: %s", tostring(failed))
+			dirty[id] = true
+			ns.Log("рейды: свой рейд «%s» не подписан: %s", raid.title, tostring(failed))
 			return
 		end
-		myWire = wire
-		if first then ns.Log("рейды: свой рейд ушёл гильдии и реле") end
+		wires[id] = wire
+		if first then ns.Log("рейды: свой рейд «%s» ушёл гильдии и реле", raid.title) end
 	end)
 	if not ok then
-		sealing, dirty = false, true
+		sealing[id], dirty[id] = nil, true
 		return false, why
 	end
-	saved.sentAt = ns.ServerTime()
+	raid.sentAt = ns.ServerTime()
 	return true
+end
+
+local function Forget(id)
+	wires[id], sealing[id], dirty[id] = nil, nil, nil
 end
 
 -- Сколько секунд до нового рейда (0 — можно сейчас).
@@ -411,60 +513,91 @@ local function Bounded(v, lo, hi)
 	return math.min(hi, n)
 end
 
--- Запланировать рейд или изменить свой. spec: { title, start (серверное время), cap, roles = { t, h, d },
--- min, minIlvl, note }. true или false, причина: rights, nocert, title, start, wait (и секунды), failed.
+-- «Кого ищем» для числа мест cap, когда в составе уже taken человек с автором: по Raids.NEED, а
+-- без него — бойцы на все места. Лишнее снимается с бойцов, затем лекарей и танков.
+function Raids.NeedFor(cap, taken)
+	local base = Raids.NEED[cap] or { t = 0, h = 0, d = math.max(0, cap - 1) }
+	local need = { t = base.t, h = base.h, d = base.d }
+	local over = Sum(need) - math.max(0, cap - math.max(1, taken or 1))
+	for _, role in ipairs({ "d", "h", "t" }) do
+		local cut = math.min(over, need[role])
+		if cut > 0 then
+			need[role] = need[role] - cut
+			over = over - cut
+		end
+	end
+	return need
+end
+
+-- Запланировать рейд или изменить свой. spec: { id (правка; nil — новый), title, start (серверное
+-- время), cap, need = { t, h, d } (сколько всего каждой роли без автора), min, minIlvl, note }. true и
+-- номер рейда или false, причина и подробность: rights, nocert, gone, limit (и сколько можно), title,
+-- start, cap (и сколько уже в составе), toomany (и сколько мест без автора), wait (и секунды), failed.
 function Raids.Plan(spec)
 	if not saved then return false, "failed" end
 	if not ns.IsMember() or not Raids.CanPlan() then return false, "rights" end
 	if not ns.Security.MyCertificate() then return false, "nocert" end
+	local old = spec.id and Raids.MyRaid(spec.id)
+	if spec.id and not old then return false, "gone" end
+	if not old and #saved.mine >= C.RAIDS_MINE then return false, "limit", C.RAIDS_MINE end
 	local title = Codec.GroupText(spec.title, Codec.GROUP_TITLE)
 	if title == "" then return false, "title" end
-	local old, now = saved.mine, ns.ServerTime()
+	local now = ns.ServerTime()
 	local start = math.floor(tonumber(spec.start) or 0)
 	local same = old and old.start == start
 	if not same and (start < now - C.RAIDS_LATE or start > now + C.RAIDS_AHEAD) then return false, "start" end
+	local cap = Bounded(spec.cap, 2, Codec.GROUP_CAP)
+	local size = old and Raids.Size(old.id) or 1
+	if cap < size then return false, "cap", size end
+	local n = spec.need or {}
+	local need = { t = Bounded(n.t, 0, Codec.GROUP_CAP), h = Bounded(n.h, 0, Codec.GROUP_CAP), d = Bounded(n.d, 0, Codec.GROUP_CAP) }
+	if Sum(need) > cap - 1 then return false, "toomany", cap - 1 end
 	if not old then
 		local wait = Raids.PlanWait()
 		if wait > 0 then return false, "wait", wait end
 	end
-	local roles = spec.roles or {}
-	saved.mine = {
-		id = old and old.id or now, guild = ns.MyGuild(), title = title, start = start, cap = Bounded(spec.cap, 2, Codec.GROUP_CAP),
-		roles = { t = Bounded(roles.t, 0, Codec.GROUP_CAP), h = Bounded(roles.h, 0, Codec.GROUP_CAP), d = Bounded(roles.d, 0, Codec.GROUP_CAP) },
-		min = Bounded(spec.min, 0, 255), minIlvl = Bounded(spec.minIlvl, 0, Codec.GROUP_ILVL),
-		note = Codec.GroupText(spec.note, Codec.GROUP_NOTE), lock = old and old.lock or nil,
-		signups = old and old.signups or {}, struck = old and old.struck or {},
-	}
-	if not old then lastPlan = ns.Now() end
-	RefreshLock()
+	local raid = old or { id = now, signups = {}, banned = {} }
+	-- Два рейда, запланированных в одну секунду, получили бы один номер.
+	while not old and Raids.MyRaid(raid.id) do raid.id = raid.id + 1 end
+	raid.guild, raid.title, raid.start, raid.cap, raid.need = ns.MyGuild(), title, start, cap, need
+	raid.min, raid.minIlvl = Bounded(spec.min, 0, 255), Bounded(spec.minIlvl, 0, Codec.GROUP_ILVL)
+	raid.note = Codec.GroupText(spec.note, Codec.GROUP_NOTE)
+	if not old then
+		saved.mine[#saved.mine + 1] = raid
+		lastPlan = ns.Now()
+	end
+	SortMine()
+	RefreshLocks()
 	ns.Log("рейды: %s рейд «%s»", old and "изменён" or "запланирован", title)
 	-- Новый рейд уходит сразу, правка — не чаще RAIDS_UPDATE_GAP (Tick).
-	if not old and not sealing then
-		Broadcast(true)
+	if not old and not sealing[raid.id] then
+		Broadcast(raid, true)
 	else
-		dirty = true
+		dirty[raid.id] = true
 	end
 	Changed()
-	return true
+	return true, raid.id
 end
 
--- Отменить свой рейд: он пропадает у остальных сразу.
-function Raids.Cancel()
-	local mine = saved and saved.mine
-	if not mine then return false end
-	saved.mine, myWire, dirty = nil, nil, false
+-- Отменить свой рейд id: он пропадает у остальных сразу.
+function Raids.Cancel(id)
+	local raid, i = Raids.MyRaid(id)
+	if not raid then return false end
+	table.remove(saved.mine, i)
+	Forget(id)
 	local guild = ns.MyGuild()
-	local msg = guild and ns.IsMember() and Codec.EncodeRaid({ mode = "X", id = mine.id, guild = guild })
-	if msg then Seal(msg, true, function() end) end
-	ns.Log("рейды: свой рейд «%s» отменён", mine.title)
+	local msg = guild and ns.IsMember() and Codec.EncodeRaid({ mode = "X", id = id, guild = guild })
+	if msg then Seal(id, msg, true, function() end) end
+	ns.Log("рейды: свой рейд «%s» отменён", raid.title)
 	Changed()
 	return true
 end
 
--- Через сколько секунд уйдёт правка своего рейда (0 — правки нет или уйдёт с ближайшей проверкой).
-function Raids.UpdateWait()
-	if not dirty or not saved or not saved.mine then return 0 end
-	return math.max(0, math.ceil((saved.sentAt or 0) + C.RAIDS_UPDATE_GAP - ns.ServerTime()))
+-- Через сколько секунд уйдёт правка рейда id (0 — правки нет или уйдёт с ближайшей проверкой).
+function Raids.UpdateWait(id)
+	local raid = Raids.MyRaid(id)
+	if not dirty[id] or not raid then return 0 end
+	return math.max(0, math.ceil((raid.sentAt or 0) + C.RAIDS_UPDATE_GAP - ns.ServerTime()))
 end
 
 ---------------------------------------------------------------------------
@@ -503,15 +636,15 @@ function Raids.RosterSize(r)
 	return n
 end
 
--- Прошлый состав моего рейда: те, с кем я убивал боссов в его подземелье, пока жило сохранение.
+-- Прошлый состав моего рейда id: те, с кем я убивал боссов в его подземелье, пока жило сохранение.
 -- Список { key, name, class, presence, party } по имени; presence: "online", "offline" (по ростеру своей
--- гильдии) или nil — неизвестно. party — уже в моей группе.
-function Raids.PastRoster()
-	local mine = saved and saved.mine
-	if not mine then return {} end
+-- гильдии) или nil — неизвестно. party — уже в моей группе. Второе — название подземелья.
+function Raids.PastRoster(id)
+	local raid = Raids.MyRaid(id)
+	if not raid then return {} end
 	local roster
 	for _, r in pairs(saved.rosters) do
-		if Matches(mine.title, r.name) and (not roster or r.at > roster.at) then roster = r end
+		if Matches(raid.title, r.name) and (not roster or r.at > roster.at) then roster = r end
 	end
 	if not roster or ns.ServerTime() - roster.at > C.RAIDS_ROSTER_KEEP then return {} end
 	local members = ns.Groups.MemberKeys()
@@ -526,9 +659,8 @@ function Raids.PastRoster()
 	return out, roster.name
 end
 
--- «Позвать в сети»: пригласить из прошлого состава всех, кто не в группе и не вышел из игры по
--- ростеру. Без рейда — сколько поместится в группу из пяти. Только из щелчка игрока. Возвращает
--- число приглашённых.
+-- Пригласить из списка всех, кто не в группе и не вышел из игры по ростеру. Без рейда — сколько
+-- поместится в группу из пяти. Только из щелчка игрока. Возвращает число приглашённых.
 local function Invite(list)
 	if #list == 0 then return 0 end
 	if not ns.Groups.Leading() then
@@ -554,40 +686,44 @@ local function Invite(list)
 	return n
 end
 
-function Raids.CallRoster()
-	return Invite(Raids.PastRoster())
+-- «Позвать в сети» у прошлого состава рейда id.
+function Raids.CallRoster(id)
+	return Invite(Raids.PastRoster(id))
 end
 
 ---------------------------------------------------------------------------
 -- Запись заранее: у автора
 ---------------------------------------------------------------------------
-local function Signup(key)
-	local mine = saved and saved.mine
-	for i, s in ipairs(mine and mine.signups or {}) do
+local function Signup(raid, key)
+	for i, s in ipairs(raid and raid.signups or {}) do
 		if s.key == key then return s, i end
 	end
 end
 
-local function Reply(name, id, answer)
-	ns.Comm.Send("WHISPER", Codec.EncodeRaidReply(id, answer), { target = name, key = "gd:" .. tostring(U.Key(name)) })
+local function Reply(name, id, answer, role)
+	ns.Comm.Send("WHISPER", Codec.EncodeRaidReply(id, answer, role),
+		{ target = name, key = "gd:" .. tostring(U.Key(name)) .. "#" .. id })
 end
 
--- Записавшиеся в мой рейд по времени записи: { key, name, guild, class, level, roles, note, ilvl, at,
--- presence, party }; presence — "online" или "offline" по ростеру своей гильдии, nil — неизвестно,
--- party — уже в моей группе.
-function Raids.Signups()
-	local mine, out = saved and saved.mine, {}
-	if not mine then return out end
+-- Записавшиеся в мой рейд id по времени записи: { key, name, guild, class, level, roles, note, ilvl, at,
+-- state, as, presence, party }; state — "pending" (ждёт решения) или "accepted" (принят ролью as);
+-- presence — "online" или "offline" по ростеру своей гильдии, nil — неизвестно, party — уже в моей группе.
+-- state — только эти записи (nil — все).
+function Raids.Signups(id, state)
+	local raid, out = Raids.MyRaid(id), {}
+	if not raid then return out end
 	local members, fresh, own = ns.Groups.MemberKeys(), ns.Roster.Fresh(), U.GuildKey(ns.MyGuild())
-	for _, s in ipairs(mine.signups) do
-		local presence
-		if fresh and U.GuildKey(s.guild or "") == own and ns.Roster.byKey[s.key] ~= nil then
-			presence = ns.Roster.online[s.key] and "online" or "offline"
+	for _, s in ipairs(raid.signups) do
+		if not state or s.state == state then
+			local presence
+			if fresh and U.GuildKey(s.guild or "") == own and ns.Roster.byKey[s.key] ~= nil then
+				presence = ns.Roster.online[s.key] and "online" or "offline"
+			end
+			out[#out + 1] = {
+				key = s.key, name = s.name, guild = s.guild, class = s.class, level = s.level, roles = s.roles, note = s.note,
+				ilvl = s.ilvl, at = s.at, state = s.state, as = s.as, presence = presence, party = members[s.key] and true or nil,
+			}
 		end
-		out[#out + 1] = {
-			key = s.key, name = s.name, guild = s.guild, class = s.class, level = s.level, roles = s.roles, note = s.note,
-			ilvl = s.ilvl, at = s.at, presence = presence, party = members[s.key] and true or nil,
-		}
 	end
 	table.sort(out, function(a, b)
 		if a.at ~= b.at then return a.at < b.at end
@@ -596,72 +732,131 @@ function Raids.Signups()
 	return out
 end
 
--- «Позвать всех» у записавшихся: как «Позвать в сети», только из записи.
-function Raids.CallSignups()
-	return Invite(Raids.Signups())
+-- Кому закрыта запись в мой рейд id: { key, name, class } по имени.
+function Raids.Banned(id)
+	local raid, out = Raids.MyRaid(id), {}
+	for key, b in pairs(raid and raid.banned or {}) do out[#out + 1] = { key = key, name = b.name, class = b.class } end
+	table.sort(out, function(a, b) return a.name < b.name end)
+	return out
 end
 
--- Вычеркнуть записавшегося: место свободно, ему уходит ответ D, снова в этот рейд он не запишется.
-function Raids.Strike(key)
-	local mine = saved and saved.mine
-	local s, i = Signup(key)
+-- «Позвать всех» у принятых: как «Позвать в сети», только из состава рейда.
+function Raids.CallSignups(id)
+	return Invite(Raids.Signups(id, "accepted"))
+end
+
+-- Принять записавшегося в рейд id ролью role ("t", "h" или "d"; nil — его единственная роль). Принятый
+-- занимает место, «кого ищем» этой роли — на одного меньше. Причины отказа: gone, noroom, role.
+function Raids.Accept(id, key, role)
+	local raid = Raids.MyRaid(id)
+	local s = Signup(raid, key)
+	if not s then return false, "gone" end
+	if not role then
+		for _, r in ipairs(ns.Groups.ROLES) do
+			if (s.roles[r] or 0) > 0 then
+				if role then return false, "role" end -- ролей несколько: какой — решает автор
+				role = r
+			end
+		end
+	end
+	if not role or (s.roles[role] or 0) == 0 then return false, "role" end
+	if s.state ~= "accepted" and Raids.Size(id) >= raid.cap then return false, "noroom" end
+	s.state, s.as = "accepted", role
+	Reply(s.name, id, "A", role)
+	dirty[id] = true
+	ns.Log("рейды: %s принят в рейд «%s»", s.name, raid.title)
+	Changed()
+	return true
+end
+
+-- Отклонить запись или убрать принятого из состава: игроку уходит ответ D, записаться снова он может.
+function Raids.Decline(id, key)
+	local raid = Raids.MyRaid(id)
+	local s, i = Signup(raid, key)
 	if not i then return false end
-	table.remove(mine.signups, i)
-	mine.struck[key] = true
-	Reply(s.name, mine.id, "D")
-	dirty = true
-	ns.Log("рейды: %s вычеркнут из своего рейда", s.name)
+	table.remove(raid.signups, i)
+	if s.state == "accepted" then dirty[id] = true end
+	Reply(s.name, id, "D")
+	ns.Log("рейды: запись %s в рейд «%s» отклонена", s.name, raid.title)
+	Changed()
+	return true
+end
+
+-- Закрыть игроку запись в рейд id: его запись снимается, ему уходит ответ B, новые записи от него в
+-- этот рейд получают тот же ответ. Снимается Raids.Unban: игроку уходит D — записаться снова можно.
+function Raids.Ban(id, key)
+	local raid = Raids.MyRaid(id)
+	local s, i = Signup(raid, key)
+	if not raid or not i then return false end
+	table.remove(raid.signups, i)
+	if s.state == "accepted" then dirty[id] = true end
+	raid.banned[key] = { name = s.name, class = s.class }
+	Reply(s.name, id, "B")
+	ns.Log("рейды: %s больше не запишется в рейд «%s»", s.name, raid.title)
+	Changed()
+	return true
+end
+
+function Raids.Unban(id, key)
+	local raid = Raids.MyRaid(id)
+	local b = raid and raid.banned[key]
+	if not b then return false end
+	raid.banned[key] = nil
+	if b.name then Reply(b.name, id, "D") end
 	Changed()
 	return true
 end
 
 ns.Comm.On("GB", function(msg, sender, dist)
-	local mine = saved and saved.mine
-	if dist ~= "WHISPER" or not mine or not ns.IsMember() then return end
+	if dist ~= "WHISPER" or not saved or not ns.IsMember() then return end
 	local a = Codec.DecodeRaidSignup(msg)
 	local key = U.Key(sender)
-	if not a or not key or key == ns.myKey or a.id ~= mine.id or ns.store.ignore[key] then return end
-	local now = ns.Now()
-	if heard[key] and now - heard[key] < C.RAIDS_SIGN_GAP / 2 then return end
-	heard[key] = now -- до проверки сертификата: иначе поток выдуманных отпечатков вызовет поток KQ
-	local id = mine.id
+	if not a or not key or key == ns.myKey or not Raids.MyRaid(a.id) or ns.store.ignore[key] then return end
+	local id, now = a.id, ns.Now()
+	local hk = key .. "#" .. id
+	if heard[hk] and now - heard[hk] < C.RAIDS_SIGN_GAP / 2 then return end
+	heard[hk] = now -- до проверки сертификата: иначе поток выдуманных отпечатков вызовет поток KQ
 	ns.Security.Resolve(a.fp, sender, sender, function(certificate)
-		local m = saved.mine
-		if not m or m.id ~= id or not U.IsMemberGuild(certificate.guild) then return end
-		if m.struck[key] then
-			Reply(sender, id, "D")
+		local raid = Raids.MyRaid(id)
+		if not raid or not U.IsMemberGuild(certificate.guild) then return end
+		if raid.banned[key] then
+			Reply(sender, id, "B")
 			return
 		end
-		local s = Signup(key)
+		local s = Signup(raid, key)
 		if not s then
-			if Raids.Size() >= m.cap then
+			if Raids.Size(id) >= raid.cap then
 				Reply(sender, id, "F")
 				return
 			end
-			s = { key = key, at = ns.ServerTime() }
-			m.signups[#m.signups + 1] = s
-			dirty = true
-			ns.Print(L.RAIDS_SIGNUP, m.title, U.Display(certificate.name), ns.Groups.RoleText(a.roles))
+			s = { key = key, at = ns.ServerTime(), state = "pending" }
+			raid.signups[#raid.signups + 1] = s
+			ns.Print(L.RAIDS_SIGNUP, raid.title, U.Display(certificate.name), ns.Groups.RoleText(a.roles))
 		end
 		-- Гильдия — из сертификата, остальное — слова записавшегося. Повтор записи (после /reload,
-		-- без ответа) — снова ответ A.
+		-- без ответа) — тот же ответ.
 		s.name, s.guild = U.Display(certificate.name), certificate.guild
 		s.class, s.level, s.roles, s.note, s.ilvl = a.class, a.level, a.roles, a.note, a.ilvl
-		Reply(sender, id, "A")
+		-- Принятый сменил роли и прежней среди них нет: снова ждёт решения.
+		if s.state == "accepted" and (s.roles[s.as] or 0) == 0 then
+			s.state, s.as = "pending", nil
+			dirty[id] = true
+		end
+		if s.state == "accepted" then Reply(sender, id, "A", s.as) else Reply(sender, id, "W") end
 		Changed()
 	end)
 end)
 
 ns.Comm.On("GC", function(msg, sender, dist)
-	local mine = saved and saved.mine
-	if dist ~= "WHISPER" or not mine then return end
+	if dist ~= "WHISPER" or not saved then return end
 	local id, key = Codec.DecodeRaidLeave(msg), U.Key(sender)
-	if id ~= mine.id or not key then return end
-	local s, i = Signup(key)
+	local raid = id and Raids.MyRaid(id)
+	if not raid or not key then return end
+	local s, i = Signup(raid, key)
 	if not i then return end
-	table.remove(mine.signups, i)
-	dirty = true
-	ns.Print(L.RAIDS_LEFT, s.name, mine.title)
+	table.remove(raid.signups, i)
+	if s.state == "accepted" then dirty[id] = true end
+	ns.Print(L.RAIDS_LEFT, s.name, raid.title)
 	Changed()
 end)
 
@@ -669,31 +864,32 @@ end)
 -- Запись заранее: у записавшегося
 ---------------------------------------------------------------------------
 -- Моя запись в рейд e или nil. state: queued — ждёт автора (его нет в игре или шёпот не ушёл),
--- sent — ушла, ответа нет, signed — записан, declined — вычеркнут, full — мест не было. Выписка,
--- о которой автор ещё не знает (leaving), записью не считается.
+-- sent — ушла, ответа нет, pending — ждёт решения автора, signed — принят ролью as, declined —
+-- отклонена (можно записаться снова), banned — автор закрыл мне запись, full — мест не было.
+-- Выписка, о которой автор ещё не знает (leaving), записью не считается.
 function Raids.MySignup(e)
 	local s = saved and e and saved.signed[e.key]
-	if s and s.id == e.id and s.state ~= "leaving" then return s end
+	if s and s.state ~= "leaving" then return s end
 end
 
 local function OpenSignups()
 	local n = 0
 	for _, s in pairs(saved.signed) do
-		if s.state ~= "declined" and s.state ~= "full" and s.state ~= "leaving" then n = n + 1 end
+		if s.state ~= "declined" and s.state ~= "banned" and s.state ~= "full" and s.state ~= "leaving" then n = n + 1 end
 	end
 	return n
 end
 
 -- Автор не в игре по ростеру своей гильдии: шептать ему незачем. О чужой гильдии не знаем.
 local function AuthorAway(e)
-	return U.GuildKey(e.guild) == U.GuildKey(ns.MyGuild()) and ns.Roster.Fresh() and ns.Roster.online[e.key] == false
+	return U.GuildKey(e.guild) == U.GuildKey(ns.MyGuild()) and ns.Roster.Fresh() and ns.Roster.online[e.author] == false
 end
 
 -- Отдать автору ждущую запись или выписку. Не ушло — ждёт его следующего повтора рейда.
 function SendSignup(key)
 	local s, e = saved and saved.signed[key], store and store.list[key]
 	local cert, guild = ns.Security.MyCertificate(), ns.MyGuild()
-	if not s or not e or e.id ~= s.id or not cert or not guild or ns.Comm.InLockdown() then return false end
+	if not s or not e or not cert or not guild or ns.Comm.InLockdown() then return false end
 	local now = ns.Now()
 	if signing[key] or (lastSign[key] and now - lastSign[key] < C.RAIDS_SIGN_GAP) then return false end
 	local leaving = s.state == "leaving"
@@ -726,25 +922,26 @@ function SendSignup(key)
 	return ok
 end
 
--- Записаться в рейд автора key. Роли — из «Моих ролей». Причины отказа: gone, nocert, already,
--- declined, noroom, roles, level, ilvl, many.
+-- Записаться в рейд key (Raids.Key). Роли — из «Моих ролей». Причины отказа: gone, nocert, already,
+-- banned, noroom, roles, level, ilvl, many. Отклонённая запись уходит заново.
 function Raids.SignUp(key)
 	local e = store and store.list[key]
 	if not e or ns.ServerTime() >= e.start + C.RAIDS_AFTER then return false, "gone" end
 	if not ns.IsMember() or not ns.Security.MyCertificate() or not ns.MyGuild() then return false, "nocert" end
 	local s = saved.signed[key]
-	if s and s.id == e.id and s.state == "declined" then return false, "declined" end
-	if s and s.id == e.id and s.state ~= "leaving" and s.state ~= "full" then return false, "already" end
+	if s and s.state == "banned" then return false, "banned" end
+	if s and s.state ~= "leaving" and s.state ~= "full" and s.state ~= "declined" then return false, "already" end
 	if e.size >= e.cap then return false, "noroom" end
 	local my = ns.Groups.MyRoles()
 	local roles = { t = my.t or 0, h = my.h or 0, d = my.d or 0 }
-	if roles.t + roles.h + roles.d == 0 then return false, "roles" end
+	if Sum(roles) == 0 then return false, "roles" end
 	local short, low = Raids.Fits(e)
 	if short then return false, "level" end
 	if low then return false, "ilvl" end
-	if not (s and s.id == e.id) and OpenSignups() >= C.RAIDS_SIGN_OPEN then return false, "many" end
+	if not s and OpenSignups() >= C.RAIDS_SIGN_OPEN then return false, "many" end
 	saved.signed[key] = {
-		id = e.id, state = "queued", at = ns.ServerTime(), roles = roles, name = e.name, title = e.title, start = e.start,
+		author = e.author, id = e.id, state = "queued", at = ns.ServerTime(), roles = roles, name = e.name, title = e.title,
+		start = e.start,
 	}
 	lastSign[key] = nil
 	if not AuthorAway(e) then SendSignup(key) end
@@ -756,14 +953,14 @@ end
 -- Выписаться. Автору, который знает о записи, уходит GC; нет его в игре — уйдёт с его повтором.
 function Raids.Leave(key)
 	local s = saved and saved.signed[key]
-	if not s or s.state == "leaving" then return false end
+	if not s or s.state == "leaving" or s.state == "banned" then return false end
 	if s.state == "queued" or s.state == "declined" or s.state == "full" then
 		saved.signed[key] = nil
 	else
 		s.state = "leaving"
 		lastSign[key] = nil
 		local e = store.list[key]
-		if e and e.id == s.id and not AuthorAway(e) then SendSignup(key) end
+		if e and not AuthorAway(e) then SendSignup(key) end
 	end
 	Changed()
 	return true
@@ -772,19 +969,34 @@ end
 -- Ответ автора принимается только от него и только на ту же запись.
 ns.Comm.On("GD", function(msg, sender, dist)
 	if dist ~= "WHISPER" or not saved then return end
-	local id, answer = Codec.DecodeRaidReply(msg)
-	local key = U.Key(sender)
+	local id, answer, role = Codec.DecodeRaidReply(msg)
+	local author = U.Key(sender)
+	local key = id and author and Raids.Key(author, id)
 	local s = key and saved.signed[key]
-	if not id or not s or s.id ~= id or s.state == "leaving" then return end
-	local was = s.state
-	if answer == "A" then
-		s.state = "signed"
-		if was ~= "signed" then ns.Print(L.RAIDS_SIGNED, U.Display(sender), s.title) end
+	if not s or s.state == "leaving" then return end
+	local was, who = s.state, U.Display(sender)
+	if answer == "W" then
+		if was == "queued" or was == "sent" then
+			s.state = "pending"
+			ns.Print(L.RAIDS_PENDING, s.title, who)
+		elseif was == "signed" then
+			s.state, s.as = "pending", nil
+		end
+	elseif answer == "A" then
+		s.state, s.as = "signed", role
+		if was ~= "signed" then ns.Print(L.RAIDS_ACCEPTED, who, s.title, ns.Groups.RoleText({ [role or "d"] = 1 })) end
 	elseif answer == "D" then
-		s.state = "declined"
-		if was ~= "declined" then ns.Print(L.RAIDS_STRUCK, U.Display(sender), s.title) end
+		s.state, s.as = "declined", nil
+		if was == "banned" then
+			ns.Print(L.RAIDS_UNBANNED, who, s.title)
+		elseif was ~= "declined" then
+			ns.Print(L.RAIDS_DECLINED, who, s.title)
+		end
+	elseif answer == "B" then
+		s.state, s.as = "banned", nil
+		if was ~= "banned" then ns.Print(L.RAIDS_BANNED, who, s.title) end
 	else
-		s.state = "full"
+		s.state, s.as = "full", nil
 		if was ~= "full" then ns.Print(L.RAIDS_FULL, s.title) end
 	end
 	Changed()
@@ -792,16 +1004,19 @@ end)
 
 -- Сервер ответил, что автора нет в игре: только что ушедшая запись до него не дошла и снова ждёт
 -- его повтора рейда; выписка тоже.
-ns.On("WHISPER_UNAVAILABLE", function(key)
-	local s = saved and saved.signed[key]
-	if not s then return end
+ns.On("WHISPER_UNAVAILABLE", function(author)
+	if not saved then return end
 	local now = ns.ServerTime()
-	if s.state == "sent" and now - (s.sentAt or 0) <= C.RAIDS_SIGN_LOST then
-		s.state, s.sentAt = "queued", nil
-		ns.Log("рейды: автор рейда «%s» не в игре, запись ждёт его", s.title or "")
-		Changed()
-	elseif s.state == "leaving" and s.goneAt and now - s.goneAt <= C.RAIDS_SIGN_LOST then
-		s.goneAt = nil
+	for _, s in pairs(saved.signed) do
+		if s.author == author then
+			if s.state == "sent" and now - (s.sentAt or 0) <= C.RAIDS_SIGN_LOST then
+				s.state, s.sentAt = "queued", nil
+				ns.Log("рейды: автор рейда «%s» не в игре, запись ждёт его", s.title or "")
+				Changed()
+			elseif s.state == "leaving" and s.goneAt and now - s.goneAt <= C.RAIDS_SIGN_LOST then
+				s.goneAt = nil
+			end
+		end
 	end
 end)
 
@@ -811,10 +1026,13 @@ end)
 ns.On("GROUPS_ASKED", function(sender)
 	if not store then return end
 	local now = ns.Now()
-	if saved.mine and myWire and now - lastServeMine >= C.RAIDS_SERVE_GAP then
+	if next(wires) and now - lastServeMine >= C.RAIDS_SERVE_GAP then
 		lastServeMine = now
 		ns.After(2 + 3 * math.random(), "raids answer", function()
-			if saved.mine and myWire then ns.Comm.Send("GUILD", myWire, { key = "raids:mine" }) end
+			for _, raid in ipairs(saved.mine) do
+				local wire = wires[raid.id]
+				if wire then ns.Comm.Send("GUILD", wire, { key = "raids:" .. raid.id }) end
+			end
 		end)
 	end
 	if not ns.Census.IsReporter() or now - lastServe < C.RAIDS_SERVE_GAP then return end
@@ -822,7 +1040,7 @@ ns.On("GROUPS_ASKED", function(sender)
 	-- Согильдиец в игре повторит свой рейд сам.
 	local own, list = U.GuildKey(ns.MyGuild()), {}
 	for _, e in ipairs(Raids.List()) do
-		local online = U.GuildKey(e.guild) == own and ns.Roster.online[e.key]
+		local online = U.GuildKey(e.guild) == own and ns.Roster.online[e.author]
 		if e.wire and e.cert and not online then list[#list + 1] = e end
 	end
 	for i = 1, math.min(#list, C.RAIDS_SERVE_MAX) do
@@ -842,17 +1060,26 @@ end)
 local function Tick()
 	if not saved or not store then return end
 	local now = ns.ServerTime()
-	local mine = saved.mine
-	if mine and now >= mine.start + C.RAIDS_AFTER then
-		-- Прошёл: у остальных он уйдёт сам по сроку, отдельной отмены не нужно.
-		saved.mine, myWire, dirty = nil, nil, false
-		ns.Log("рейды: свой рейд «%s» прошёл", mine.title)
-		Changed()
-	elseif mine and ns.IsMember() and not sealing and not ns.Comm.InLockdown() and firstAt and ns.Now() >= firstAt then
-		local since = now - (saved.sentAt or 0)
-		if not myWire or (dirty and since >= C.RAIDS_UPDATE_GAP) or since >= C.RAIDS_EVERY * 60 then Broadcast() end
-	end
 	local changed = false
+	for i = #saved.mine, 1, -1 do
+		local raid = saved.mine[i]
+		if now >= raid.start + C.RAIDS_AFTER then
+			-- Прошёл: у остальных он уйдёт сам по сроку, отдельной отмены не нужно.
+			table.remove(saved.mine, i)
+			Forget(raid.id)
+			ns.Log("рейды: свой рейд «%s» прошёл", raid.title)
+			changed = true
+		end
+	end
+	if ns.IsMember() and not ns.Comm.InLockdown() and firstAt and ns.Now() >= firstAt then
+		for _, raid in ipairs(saved.mine) do
+			local id = raid.id
+			local since = now - (raid.sentAt or 0)
+			if not sealing[id] and (not wires[id] or (dirty[id] and since >= C.RAIDS_UPDATE_GAP) or since >= C.RAIDS_EVERY * 60) then
+				Broadcast(raid)
+			end
+		end
+	end
 	for key, e in pairs(store.list) do
 		if now >= e.start + C.RAIDS_AFTER then
 			store.list[key] = nil
@@ -866,8 +1093,7 @@ local function Tick()
 		if now - (r.at or 0) > C.RAIDS_ROSTER_KEEP then saved.rosters[k] = nil end
 	end
 	for key, s in pairs(saved.signed) do
-		local e = store.list[key]
-		if now >= (s.start or 0) + C.RAIDS_AFTER or (e and e.id ~= s.id)
+		if now >= (s.start or 0) + C.RAIDS_AFTER
 			or (s.state == "leaving" and s.goneAt and now - s.goneAt > C.RAIDS_SIGN_LOST) then
 			saved.signed[key] = nil
 			changed = true
@@ -876,27 +1102,49 @@ local function Tick()
 	if changed then Changed() end
 end
 
+local function ValidRaid(m)
+	return type(m) == "table" and type(m.id) == "number" and type(m.start) == "number" and type(m.title) == "string"
+		and type(m.cap) == "number"
+end
+
 local function Restore()
 	ns.char.raids = type(ns.char.raids) == "table" and ns.char.raids or {}
 	saved = ns.char.raids
 	saved.rosters = type(saved.rosters) == "table" and saved.rosters or {}
-	local m = saved.mine
-	if type(m) ~= "table" or type(m.id) ~= "number" or type(m.start) ~= "number" or type(m.title) ~= "string" then
-		saved.mine = nil
-	else
-		m.signups = type(m.signups) == "table" and m.signups or {}
-		m.struck = type(m.struck) == "table" and m.struck or {}
-		for i = #m.signups, 1, -1 do
-			local s = m.signups[i]
-			if type(s) ~= "table" or type(s.key) ~= "string" or type(s.name) ~= "string" or type(s.roles) ~= "table" then
-				table.remove(m.signups, i)
+	-- Рейд тестовых сборок: один, с roles и struck вместо need и banned.
+	local mine = saved.mine
+	if ValidRaid(mine) then mine = { mine } end
+	saved.mine = {}
+	for _, m in ipairs(type(mine) == "table" and mine or {}) do
+		if ValidRaid(m) and #saved.mine < C.RAIDS_MINE then
+			local need = type(m.need) == "table" and m.need or type(m.roles) == "table" and m.roles or {}
+			m.need = { t = tonumber(need.t) or 0, h = tonumber(need.h) or 0, d = tonumber(need.d) or 0 }
+			m.roles, m.struck = nil, nil
+			m.signups = type(m.signups) == "table" and m.signups or {}
+			m.banned = type(m.banned) == "table" and m.banned or {}
+			for i = #m.signups, 1, -1 do
+				local s = m.signups[i]
+				if type(s) ~= "table" or type(s.key) ~= "string" or type(s.name) ~= "string" or type(s.roles) ~= "table" then
+					table.remove(m.signups, i)
+				elseif s.state ~= "accepted" then
+					s.state, s.as = "pending", nil
+				end
 			end
+			saved.mine[#saved.mine + 1] = m
 		end
 	end
-	saved.signed = type(saved.signed) == "table" and saved.signed or {}
-	for key, s in pairs(saved.signed) do
-		if type(s) ~= "table" or type(s.id) ~= "number" or type(s.state) ~= "string" or type(s.roles) ~= "table" then
-			saved.signed[key] = nil
+	SortMine()
+	saved.sentAt = nil
+	local signed = type(saved.signed) == "table" and saved.signed or {}
+	saved.signed = {}
+	for key, s in pairs(signed) do
+		if type(s) == "table" and type(s.id) == "number" and type(s.state) == "string" and type(s.roles) == "table" then
+			-- Запись тестовых сборок — по ключу автора.
+			if not s.author then
+				s.author, key = key, Raids.Key(key, s.id)
+				if s.state == "signed" then s.state = "pending" end
+			end
+			saved.signed[key] = s
 		end
 	end
 	ns.store.raids = type(ns.store.raids) == "table" and ns.store.raids or {}
@@ -904,9 +1152,13 @@ local function Restore()
 	store.list = type(store.list) == "table" and store.list or {}
 	store.closed = type(store.closed) == "table" and store.closed or {}
 	for key, e in pairs(store.list) do
-		if type(e) ~= "table" or type(e.start) ~= "number" or type(e.title) ~= "string" or type(e.guild) ~= "string" then
+		if type(e) ~= "table" or type(e.start) ~= "number" or type(e.title) ~= "string" or type(e.guild) ~= "string"
+			or type(e.author) ~= "string" then
 			store.list[key] = nil
 		end
+	end
+	for key in pairs(store.closed) do
+		if not tostring(key):find("#", 1, true) then store.closed[key] = nil end
 	end
 end
 
@@ -914,9 +1166,12 @@ ns.On("LOGIN", function()
 	Restore()
 	local guild = ns.MyGuild()
 	guildKey = guild and U.GuildKey(guild) or nil
-	-- Рейд прежней гильдии: персонаж сменил её, пока был не в игре.
-	local mine = saved.mine
-	if mine and guildKey and U.GuildKey(mine.guild or "") ~= guildKey then saved.mine = nil end
+	-- Рейды прежней гильдии: персонаж сменил её, пока был не в игре.
+	if guildKey then
+		for i = #saved.mine, 1, -1 do
+			if U.GuildKey(saved.mine[i].guild or "") ~= guildKey then table.remove(saved.mine, i) end
+		end
+	end
 	firstAt = ns.Now() + C.RAIDS_LOGIN_DELAY
 	saves = ReadSaves()
 	AskSaves()
@@ -935,7 +1190,10 @@ ns.On("GUILD_CHANGED", function()
 	wipe(store.list)
 	wipe(store.closed)
 	wipe(saved.signed)
-	if saved.mine then saved.mine, myWire, dirty = nil, nil, false end
+	wipe(saved.mine)
+	wipe(wires)
+	wipe(sealing)
+	wipe(dirty)
 	Changed()
 end)
 

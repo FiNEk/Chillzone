@@ -623,6 +623,8 @@ function Views.MinimapTip(tt)
 	-- Заявки к своему объявлению: щелчок по кнопке тогда открывает сразу «Группы».
 	local waiting = ns.Groups.Waiting()
 	if waiting > 0 then tt:AddLine(L.GROUPS_WAITING:format(waiting), 1, 0.5, 0.25) end
+	local raids = ns.Raids.Waiting()
+	if raids > 0 then tt:AddLine(L.RAIDS_WAITING:format(raids), 1, 0.5, 0.25) end
 	-- Король — глава главной гильдии по её отчёту.
 	for _, s in ipairs(ns.Data.Summary()) do
 		if s.main and s.recent and s.r.leader then
@@ -865,13 +867,29 @@ function Views.RaidIn(start)
 	return L.RAIDS_IN_DAY:format(math.floor(left / 86400))
 end
 
--- Почему не получилось запланировать рейд.
+-- Почему не получилось запланировать рейд или записаться.
 function Views.RaidWhy(why, arg)
 	if why == "nocert" then return ns.Security.NotReadyReason() end
-	if why == "wait" then return L.RAIDS_WHY_WAIT:format(arg or 0) end
 	local key = tostring(why):upper()
-	return rawget(L, "RAIDS_WHY_" .. key) or rawget(L, "GROUPS_WHY_" .. key) or L.GROUPS_WHY_FAILED
+	local text = rawget(L, "RAIDS_WHY_" .. key) or rawget(L, "GROUPS_WHY_" .. key) or L.GROUPS_WHY_FAILED
+	if why == "wait" or why == "limit" or why == "cap" or why == "toomany" then return text:format(arg or 0) end
+	return text
 end
+
+-- Вкладка своего рейда в панели: «Сб 14, 20:00», ждущие решения — числом.
+function Views.RaidTab(raid)
+	local t = date("*t", raid.start)
+	local text = L.RAIDS_TAB:format(L.RAIDS_WEEKDAY[t.wday], t.day, t.hour, t.min)
+	local waiting = #ns.Raids.Signups(raid.id, "pending")
+	if waiting > 0 then text = text .. " " .. ORANGE .. "(" .. waiting .. ")|r" end
+	return text
+end
+
+-- Моя запись в рейд e одной строкой для подсказки и строки доски.
+local SIGNUP_TEXT = {
+	signed = L.RAIDS_YOU_IN, pending = L.RAIDS_YOU_PENDING, sent = L.RAIDS_YOU_SENT, queued = L.RAIDS_YOU_QUEUED,
+	declined = L.RAIDS_YOU_DECLINED, banned = L.RAIDS_YOU_BANNED, full = L.GROUPS_NO_ROOM_ROW,
+}
 
 local function RaidTip(e, own)
 	return function(tt)
@@ -885,14 +903,22 @@ local function RaidTip(e, own)
 		tt:AddLine(L.RAIDS_TIP_WHEN:format(Views.RaidWhen(e.start), Views.RaidIn(e.start)), 1, 0.82, 0)
 		local need = ns.Groups.RoleText(e.roles, true)
 		tt:AddLine(need ~= "" and L.GROUPS_TIP_NEED:format(need) or L.GROUPS_TIP_NEED_ANY, 1, 0.82, 0, true)
-		tt:AddLine(L.GROUPS_TIP_SIZE:format(e.size, e.cap), 0.8, 0.8, 0.8)
+		tt:AddLine(L.RAIDS_TIP_SIZE:format(e.size, e.cap), 0.8, 0.8, 0.8)
 		if e.min > 0 then tt:AddLine(L.GROUPS_TIP_MIN:format(e.min), 0.8, 0.8, 0.8) end
 		if (e.minIlvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_MIN_ILVL:format(e.minIlvl), 0.8, 0.8, 0.8) end
 		if e.note ~= "" then tt:AddLine(e.note, 0.8, 0.8, 0.8, true) end
 		local save = not own and ns.Raids.SaveState(e)
 		if save then tt:AddLine(L["RAIDS_SAVE_" .. save:upper() .. "_TIP"], 1, 0.6, 0.2, true) end
 		local mine = not own and ns.Raids.MySignup(e)
-		if mine and mine.state == "queued" then tt:AddLine(L.RAIDS_TIP_QUEUED, 0.8, 0.8, 0.8, true) end
+		if mine then
+			local text = SIGNUP_TEXT[mine.state]
+			if mine.state == "signed" and mine.as then
+				text = text .. " (" .. ns.Groups.RoleText({ [mine.as] = 1 }) .. ")"
+			end
+			if text then tt:AddLine(L.RAIDS_TIP_SIGNUP:format(text), 1, 0.82, 0, true) end
+			local why = L["RAIDS_TIP_" .. mine.state:upper()]
+			if why then tt:AddLine(why, 0.8, 0.8, 0.8, true) end
+		end
 		tt:AddLine(own and L.RAIDS_TIP_OPEN or L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 	end
@@ -921,24 +947,25 @@ local function RaidRow(e, own)
 	local s = not own and ns.Raids.MySignup(e)
 	-- Мест не было — когда место освободится, можно записаться снова.
 	if s and s.state == "full" and e.size < e.cap then s = nil end
+	local room = e.size < e.cap
 	if own then
-		row.status = GOLD .. L.RAIDS_YOURS .. "|r"
-	elseif s and (s.state == "declined" or s.state == "full") then
-		row.status = GREY .. (s.state == "declined" and L.RAIDS_YOU_STRUCK or L.GROUPS_NO_ROOM_ROW) .. "|r"
+		local waiting = #ns.Raids.Signups(e.id, "pending")
+		row.status = waiting > 0 and (ORANGE .. L.RAIDS_OWN_WAITING:format(waiting) .. "|r") or (GOLD .. L.RAIDS_YOURS .. "|r")
+	elseif s and (s.state == "banned" or s.state == "full") then
+		row.status = GREY .. SIGNUP_TEXT[s.state] .. "|r"
+	elseif s and s.state == "declined" then
+		-- Отклонённый может записаться снова, если его ещё пускают.
+		row.status = ORANGE .. L.RAIDS_YOU_DECLINED .. "|r"
+		if room and not short and not low then row.action, row.actionText = "signup", L.GROUPS_APPLY end
 	elseif s then
 		row.action, row.actionText = "leave", L.GROUPS_LEAVE
-		if s.state == "signed" then
-			row.status = GREEN .. L.GROUPS_YOU_SIGNED .. "|r"
-		elseif s.state == "sent" then
-			row.status = GREEN .. L.RAIDS_YOU_SENT .. "|r"
-		else
-			row.status = GREY .. L.RAIDS_YOU_QUEUED .. "|r"
-		end
+		local color = (s.state == "signed" or s.state == "sent") and GREEN or s.state == "pending" and GOLD or GREY
+		row.status = color .. SIGNUP_TEXT[s.state] .. "|r"
 	elseif short then
 		row.status = ORANGE .. L.GROUPS_NEED_LEVEL:format(e.min) .. "|r"
 	elseif low then
 		row.status = ORANGE .. L.GROUPS_FROM_ILVL:format(e.minIlvl) .. "|r"
-	elseif e.size >= e.cap then
+	elseif not room then
 		row.status = GREY .. L.GROUPS_NO_ROOM_ROW .. "|r"
 	else
 		row.action, row.actionText = "signup", L.GROUPS_APPLY
@@ -947,12 +974,16 @@ local function RaidRow(e, own)
 	return row
 end
 
--- «Мой рейд» (RaidsPane): записавшиеся и прошлый состав подряд. Записи: { header, call, any, tip } —
--- заголовок раздела, call — "signups" или "past" (кнопка «Позвать»), any — есть кого звать;
--- { none = текст } — раздел пуст; { key, who, class, name, right, strike, tip } — игрок, who — имя
--- для шёпота, strike — его можно вычеркнуть.
-function Views.RaidViewRows()
+-- Мой рейд id в панели (RaidsPane): ждущие решения, состав, кому закрыта запись и прошлый состав
+-- подряд. Записи: { header, call, any, tip } — заголовок раздела, call — "signups" или "past" (кнопка
+-- «Позвать»), any — есть кого звать; { none = текст } — раздел пуст; игрок — { key, who, class, guild,
+-- level, kind, roles, name, info, tip }: who — имя для шёпота, kind — "pending" (кнопки «принять
+-- ролью» по roles, «отклонить», «закрыть запись»), "accepted" («убрать», «закрыть запись»), "banned"
+-- («вернуть запись») или "past"; info — вторая строка (гильдия, ilvl, в игре ли).
+function Views.RaidViewRows(id)
 	local out = {}
+	local raid = ns.Raids.MyRaid(id)
+	if not raid then return out end
 	local function Mark(m)
 		if m.party then return GREEN .. L.RAIDS_PAST_PARTY .. "|r" end
 		if m.presence == "online" then return L.RAIDS_PAST_ONLINE end
@@ -974,49 +1005,72 @@ function Views.RaidViewRows()
 			if line ~= "" then tt:AddLine(line, 0.8, 0.8, 0.8) end
 			if (m.ilvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_ILVL:format(m.ilvl), 0.8, 0.8, 0.8) end
 			if m.roles then tt:AddLine(L.GROUPS_TIP_ROLES:format(ns.Groups.RoleText(m.roles)), 1, 0.82, 0, true) end
+			if m.as then tt:AddLine(L.RAIDS_TIP_AS:format(ns.Groups.RoleText({ [m.as] = 1 })), 0.25, 1, 0.25, true) end
 			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 		end
 	end
-	local signups = ns.Raids.Signups()
-	out[#out + 1] = { header = L.RAIDS_SIGNUPS:format(#signups), call = #signups > 0 and "signups" or nil, any = Any(signups) }
-	if #signups == 0 then out[#out + 1] = { none = L.RAIDS_SIGNUPS_NONE } end
-	for _, s in ipairs(signups) do
-		local roles = Views.GroupRoles(s.roles)
+	local function Player(s, kind)
 		local info = {}
-		if s.guild and s.guild ~= "" then info[#info + 1] = Codec.Plain(s.guild) end
-		if (s.ilvl or 0) > 0 then info[#info + 1] = L.GROUPS_ILVL:format(s.ilvl) end
 		local mark = Mark(s)
-		out[#out + 1] = {
-			key = s.key, who = s.name, class = s.class, guild = s.guild, level = s.level, strike = true,
-			name = Views.Name(s.name, s.class) .. (roles ~= "" and (" " .. roles) or ""),
-			right = mark ~= "" and mark or (GREY .. table.concat(info, ", ") .. "|r"),
-			tip = Tip(s),
+		if mark ~= "" then info[#info + 1] = mark end
+		if s.guild and s.guild ~= "" then info[#info + 1] = GREY .. Codec.Plain(s.guild) .. "|r" end
+		if s.level and s.level > 0 then info[#info + 1] = GREY .. L.TIP_LEVEL:format(s.level) .. "|r" end
+		if (s.ilvl or 0) > 0 then info[#info + 1] = GREY .. L.GROUPS_ILVL:format(s.ilvl) .. "|r" end
+		local roles = {}
+		for _, r in ipairs(ns.Groups.ROLES) do
+			if (s.roles[r] or 0) > 0 then roles[#roles + 1] = r end
+		end
+		local icons = kind == "accepted" and s.as and Views.RoleIcon(s.as, 14) or Views.GroupRoles(s.roles)
+		return {
+			key = s.key, who = s.name, class = s.class, guild = s.guild, level = s.level, kind = kind, roles = roles,
+			name = Views.Name(s.name, s.class) .. (icons ~= "" and (" " .. icons) or ""),
+			info = table.concat(info, GREY .. ", |r"), tip = Tip(s),
 		}
 	end
-	local past, place = ns.Raids.PastRoster()
-	local mine = ns.Raids.Mine()
+	local pending = ns.Raids.Signups(id, "pending")
+	out[#out + 1] = { header = L.RAIDS_PENDING_HEADER:format(#pending), tip = L.RAIDS_PENDING_TIP }
+	if #pending == 0 then out[#out + 1] = { none = L.RAIDS_PENDING_NONE } end
+	for _, s in ipairs(pending) do out[#out + 1] = Player(s, "pending") end
+	local accepted = ns.Raids.Signups(id, "accepted")
 	out[#out + 1] = {
-		header = L.RAIDS_PAST:format(place or (mine and mine.title) or "") .. (#past > 0 and (" (" .. #past .. ")") or ""),
+		header = L.RAIDS_ROSTER_HEADER:format(ns.Raids.Size(id), raid.cap), call = #accepted > 0 and "signups" or nil,
+		any = Any(accepted), tip = L.RAIDS_ROSTER_TIP,
+	}
+	if #accepted == 0 then out[#out + 1] = { none = L.RAIDS_ROSTER_NONE } end
+	for _, s in ipairs(accepted) do out[#out + 1] = Player(s, "accepted") end
+	local banned = ns.Raids.Banned(id)
+	if #banned > 0 then
+		out[#out + 1] = { header = L.RAIDS_BANNED_HEADER:format(#banned), tip = L.RAIDS_BANNED_TIP }
+		for _, b in ipairs(banned) do
+			out[#out + 1] = { key = b.key, who = b.name, class = b.class, kind = "banned", name = Views.Name(b.name, b.class), tip = Tip(b) }
+		end
+	end
+	local past, place = ns.Raids.PastRoster(id)
+	out[#out + 1] = {
+		header = L.RAIDS_PAST:format(place or raid.title) .. (#past > 0 and (" (" .. #past .. ")") or ""),
 		call = #past > 0 and "past" or nil, any = Any(past), tip = L.RAIDS_PAST_TIP,
 	}
 	if #past == 0 then out[#out + 1] = { none = L.RAIDS_PAST_NONE } end
 	for _, m in ipairs(past) do
-		out[#out + 1] = { key = m.key, who = m.name, class = m.class, name = Views.Name(m.name, m.class), right = Mark(m), tip = Tip(m) }
+		out[#out + 1] = { key = m.key, who = m.name, class = m.class, kind = "past", name = Views.Name(m.name, m.class), info = Mark(m), tip = Tip(m) }
 	end
 	return out
 end
 
--- Мой рейд в том же виде, в каком его видят остальные.
-local function OwnRaid()
-	local mine = ns.Raids.Mine()
-	if not mine then return nil end
+-- Мои рейды в том же виде, в каком их видят остальные.
+local function OwnRaids()
 	local _, class = UnitClass("player")
-	return {
-		key = ns.myKey, name = U.Display(ns.me), guild = mine.guild or ns.MyGuild() or "", class = class,
-		level = UnitLevel("player") or 0, id = mine.id, start = mine.start, title = mine.title, note = mine.note,
-		roles = mine.roles, size = ns.Raids.Size(), cap = mine.cap, min = mine.min, minIlvl = mine.minIlvl, lock = mine.lock,
-	}
+	local out = {}
+	for _, raid in ipairs(ns.Raids.Mine()) do
+		out[#out + 1] = {
+			key = ns.Raids.Key(ns.myKey, raid.id), author = ns.myKey, name = U.Display(ns.me),
+			guild = raid.guild or ns.MyGuild() or "", class = class, level = UnitLevel("player") or 0, id = raid.id,
+			start = raid.start, title = raid.title, note = raid.note, roles = ns.Raids.Left(raid.id),
+			size = ns.Raids.Size(raid.id), cap = raid.cap, min = raid.min, minIlvl = raid.minIlvl, lock = raid.lock,
+		}
+	end
+	return out
 end
 
 -- Строки доски: { header = текст } перед разделом и записи GroupRow и RaidRow. kind — только этот
@@ -1038,11 +1092,11 @@ function Views.GroupRows(kind, only)
 	Section(players, "P", L.GROUPS_SECTION_PLAYERS)
 	-- Расписание — после тех, кто собирается сейчас: оно на дни вперёд.
 	if not kind or kind == "R" then
-		local raids, mine = ns.Raids.List(only), OwnRaid()
-		local n = #raids + (mine and 1 or 0)
+		local raids, mine = ns.Raids.List(only), OwnRaids()
+		local n = #raids + #mine
 		if n > 0 then
 			rows[#rows + 1] = { header = L.RAIDS_SECTION:format(n) }
-			if mine then rows[#rows + 1] = RaidRow(mine, true) end
+			for _, e in ipairs(mine) do rows[#rows + 1] = RaidRow(e, true) end
 			for _, e in ipairs(raids) do rows[#rows + 1] = RaidRow(e, false) end
 		end
 	end

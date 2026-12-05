@@ -1,5 +1,6 @@
 -- Расписание рейдов: формат G2, право планировать, расписание в своей и чужой гильдии, хранение и
--- ответ на GQ, отмена и срок, сохранения и прошлый состав, вкладка; запись заранее (GB, GC, GD).
+-- ответ на GQ, отмена и срок, до трёх рейдов у автора, сохранения и прошлый состав, вкладка и форма;
+-- запись заранее (GB, GC, GD) и решения автора: принять ролью, отклонить, закрыть запись.
 local T = ...
 local Wow = assert(loadfile(T.ROOT .. "/tests/wow.lua"))(T)
 
@@ -37,22 +38,93 @@ local function Key(c)
 	return c.ns.Util.Key(c:Name())
 end
 
+-- Рейды автора у зрителя по времени сбора.
+local function SeenAll(viewer, author)
+	local out = {}
+	for _, e in pairs(viewer.ns.store.raids.list) do
+		if e.author == Key(author) then out[#out + 1] = e end
+	end
+	table.sort(out, function(a, b) return a.start < b.start end)
+	return out
+end
+
+-- Ближайший рейд автора у зрителя.
 local function Seen(viewer, author)
-	return viewer.ns.Raids.Get(Key(author))
+	return SeenAll(viewer, author)[1]
+end
+
+local function Mine(c)
+	return c.ns.Raids.Mine()[1]
 end
 
 local function Spec(c, over)
 	local spec = {
-		title = "Огненные Недра", start = c.ns.ServerTime() + 2 * 86400, cap = 40, roles = { t = 2, h = 8, d = 25 },
+		title = "Огненные Недра", start = c.ns.ServerTime() + 2 * 86400, cap = 40, need = { t = 2, h = 8, d = 25 },
 		min = 58, minIlvl = 0, note = "сбор у входа",
 	}
 	for k, v in pairs(over or {}) do spec[k] = v end
+	if over and over.cap and not over.need then spec.need = c.ns.Raids.NeedFor(over.cap, 1) end
 	return spec
 end
 
 local function NoErrors(c, label)
 	local errors = c.ns.db.errors or {}
 	T.eq(#errors, 0, label .. ": " .. tostring(errors[1]))
+end
+
+-- Строки подсказки при наведении на owner.
+local function Tip(c, owner)
+	local lines = {}
+	c.stubs.GameTooltip = true
+	c.env.GameTooltip = {
+		SetOwner = function() end, Show = function() end, Hide = function() end,
+		AddLine = function(_, text) lines[#lines + 1] = text end,
+	}
+	owner:GetScript("OnEnter")(owner)
+	return table.concat(lines, "\n")
+end
+
+-- Строка ближайшего рейда автора на доске зрителя.
+local function RaidRow(viewer, author, title)
+	for _, r in ipairs(viewer.ns.GroupsPane.frames.rows) do
+		if r:IsShown() and r.it and r.it.raid and r.it.e.author == Key(author) and (not title or r.it.e.title == title) then
+			return r
+		end
+	end
+end
+
+local function Header(viewer, text)
+	for _, r in ipairs(viewer.ns.GroupsPane.frames.rows) do
+		if r:IsShown() and r.header:GetText() == text then return r end
+	end
+end
+
+-- Строка игрока в своём рейде (RaidsPane).
+local function Player(c, name)
+	for _, r in ipairs(c.ns.RaidsPane.frames.players) do
+		if r:IsShown() and r.it and r.it.who == name then return r end
+	end
+end
+
+-- Набрать число в поле: игра зовёт OnTextChanged сама, симулятор — нет.
+local function Type(box, text)
+	box:SetText(text)
+	local fn = box:GetScript("OnTextChanged")
+	if fn then fn(box, true) end
+end
+
+-- Вышел из игры: в ростере гильдии он остаётся, как в игре. Вернулся — /reload с теми же сохранениями.
+local function Away(w, cl)
+	cl:Logout()
+	w:AddOffline(cl.guild, cl.first .. " " .. cl.surname .. "-" .. cl.realm, cl.rank, cl.level, cl.class, 0)
+end
+
+local function Back(w, cl)
+	local members = w.guilds[cl.guild].members
+	for i = #members, 1, -1 do
+		if members[i].full == cl.first .. " " .. cl.surname .. "-" .. cl.realm then table.remove(members, i) end
+	end
+	return w:Reload(cl)
 end
 
 ---------------------------------------------------------------------------
@@ -109,11 +181,14 @@ T.test("raids: рейд главы видят своя гильдия и чуж�
 	local w, c = Build()
 	T.ok(c.K.ns.Raids.CanPlan())
 	local spec = Spec(c.K)
-	T.ok(c.K.ns.Raids.Plan(spec))
+	local ok, id = c.K.ns.Raids.Plan(spec)
+	T.ok(ok)
 	w:Run(30)
 	for _, viewer in ipairs({ c.A, c.R, c.E, c.V, c.B }) do
 		local e = Seen(viewer, c.K)
 		T.ok(e, viewer:Name() .. " видит рейд")
+		T.eq(e.key, viewer.ns.Raids.Key(Key(c.K), id), "ключ — автор и номер")
+		T.eq(e.id, id)
 		T.eq(e.title, "Огненные Недра")
 		T.eq(e.start, spec.start)
 		T.eq(e.cap, 40)
@@ -124,7 +199,7 @@ T.test("raids: рейд главы видят своя гильдия и чуж�
 	end
 	-- Своего рейда у себя на доске нет: он показывается отдельно.
 	T.no(Seen(c.K, c.K))
-	T.eq(c.K.ns.Raids.Mine().title, "Огненные Недра")
+	T.eq(Mine(c.K).title, "Огненные Недра")
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
@@ -153,41 +228,116 @@ T.test("raids: планируют главы, офицеры и связные; 
 	T.ok(c.K.ns.Raids.stats.rights > 0, "отказ посчитан")
 end)
 
-T.test("raids: правка, повтор, отмена и срок", function()
+T.test("raids: правка, повтор, отмена и срок; места и роли проверяются", function()
 	local w, c = Build()
 	local C = c.K.ns.Config
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K)))
+	local R = c.K.ns.Raids
+	local ok, id = R.Plan(Spec(c.K))
+	T.ok(ok)
 	w:Run(30)
 	local first = Seen(c.V, c.K)
 	-- Правка уходит не сразу, а не чаще RAIDS_UPDATE_GAP.
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { start = first.start, note = "сбор в Чёрной горе" })))
+	T.ok(R.Plan(Spec(c.K, { id = id, start = first.start, note = "сбор в Чёрной горе" })))
+	T.eq(#R.Mine(), 1, "правка — тот же рейд")
 	w:Run(C.RAIDS_UPDATE_GAP + 10)
 	local e = Seen(c.V, c.K)
 	T.eq(e.note, "сбор в Чёрной горе")
 	T.eq(e.id, first.id, "тот же рейд")
-	-- Новый рейд — не чаще RAIDS_PLAN_GAP, но правка своего — когда угодно.
+	-- Ищут больше, чем мест без автора; мест меньше, чем в составе.
+	local why, arg
+	ok, why, arg = R.Plan(Spec(c.K, { id = id, cap = 10, need = { t = 2, h = 3, d = 5 } }))
+	T.no(ok)
+	T.eq(why, "toomany")
+	T.eq(arg, 9)
+	T.eq(c.K.ns.Views.RaidWhy(why, arg), c.K.ns.L.RAIDS_WHY_TOOMANY:format(9))
+	ok, why = R.Plan(Spec(c.K, { id = 12345 }))
+	T.no(ok)
+	T.eq(why, "gone", "правка чужого номера")
 	-- Отмена пропадает сразу у всех.
-	T.ok(c.K.ns.Raids.Cancel())
+	T.ok(R.Cancel(id))
 	w:Run(15)
 	T.no(Seen(c.V, c.K), "отменён у чужой гильдии")
 	T.no(Seen(c.A, c.K), "отменён у своей")
 	-- Срок: рейд виден ещё RAIDS_AFTER после начала.
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { start = c.K.ns.ServerTime() + 600 })))
+	T.ok(R.Plan(Spec(c.K, { start = c.K.ns.ServerTime() + 600 })))
 	w:Run(30)
 	T.ok(Seen(c.V, c.K))
 	w:Run(600 + C.RAIDS_AFTER + 30)
 	T.no(Seen(c.V, c.K), "прошёл")
-	T.no(c.K.ns.Raids.Mine(), "и у автора")
+	T.eq(#R.Mine(), 0, "и у автора")
 	-- Время начала проверяется.
-	local ok, why = c.K.ns.Raids.Plan(Spec(c.K, { start = c.K.ns.ServerTime() - 3600 }))
+	ok, why = R.Plan(Spec(c.K, { start = c.K.ns.ServerTime() - 3600 }))
 	T.no(ok)
 	T.eq(why, "start")
-	ok, why = c.K.ns.Raids.Plan(Spec(c.K, { start = c.K.ns.ServerTime() + C.RAIDS_AHEAD + 3600 }))
+	ok, why = R.Plan(Spec(c.K, { start = c.K.ns.ServerTime() + C.RAIDS_AHEAD + 3600 }))
 	T.no(ok)
 	T.eq(why, "start")
-	ok, why = c.K.ns.Raids.Plan(Spec(c.K, { title = "  " }))
+	ok, why = R.Plan(Spec(c.K, { title = "  " }))
 	T.no(ok)
 	T.eq(why, "title")
+end)
+
+T.test("raids: у автора до трёх рейдов, получатели держат их отдельно", function()
+	local w, c = Build()
+	local C, L = c.K.ns.Config, c.K.ns.L
+	local R = c.K.ns.Raids
+	local now = c.K.ns.ServerTime()
+	local ids = {}
+	for i, title in ipairs({ "Огненные Недра", "Логово Ониксии", "Логово Крыла Тьмы" }) do
+		local ok, id = R.Plan(Spec(c.K, { title = title, start = now + i * 86400 }))
+		T.ok(ok, title)
+		ids[i] = id
+		local wait
+		ok, wait = R.Plan(Spec(c.K, { title = "ещё", start = now + 5 * 86400 }))
+		T.no(ok)
+		T.eq(wait, i < 3 and "wait" or "limit", "новый — не чаще RAIDS_PLAN_GAP и не больше трёх")
+		w:Run(C.RAIDS_PLAN_GAP + 1)
+	end
+	local ok, why, arg = R.Plan(Spec(c.K, { title = "Четвёртый", start = now + 5 * 86400 }))
+	T.no(ok)
+	T.eq(why, "limit")
+	T.eq(c.K.ns.Views.RaidWhy(why, arg), L.RAIDS_WHY_LIMIT:format(3))
+	T.eq(#R.Mine(), 3)
+	T.ok(ids[1] ~= ids[2] and ids[2] ~= ids[3], "у каждого рейда свой номер")
+	w:Run(30)
+	local seen = SeenAll(c.V, c.K)
+	T.eq(#seen, 3)
+	T.eq(seen[2].title, "Логово Ониксии")
+	c.V.ns.UI.Toggle("groups")
+	T.ok(Header(c.V, L.RAIDS_SECTION:format(3)))
+	T.ok(RaidRow(c.V, c.K, "Логово Крыла Тьмы"))
+	-- Отмена второго не трогает остальные.
+	T.ok(R.Cancel(ids[2]))
+	w:Run(15)
+	seen = SeenAll(c.V, c.K)
+	T.eq(#seen, 2)
+	T.eq(seen[1].title, "Огненные Недра")
+	T.eq(seen[2].title, "Логово Крыла Тьмы")
+	-- Правка третьего — у него, первый прежний.
+	T.ok(R.Plan(Spec(c.K, { id = ids[3], title = "Логово Крыла Тьмы", start = now + 3 * 86400, note = "с огнестойкостью" })))
+	w:Run(C.RAIDS_UPDATE_GAP + 10)
+	seen = SeenAll(c.V, c.K)
+	T.eq(seen[2].note, "с огнестойкостью")
+	T.eq(seen[1].note, "сбор у входа")
+	-- Ещё рейд, а его отмена до получателей не дошла: у автора снова два, у получателей три.
+	ok, ids[4] = R.Plan(Spec(c.K, { title = "Зул'Гуруб", start = now + 4 * 86400 }))
+	T.ok(ok)
+	w:Run(30)
+	T.eq(#SeenAll(c.V, c.K), 3)
+	local mine = c.K.ns.char.raids.mine
+	for i = #mine, 1, -1 do
+		if mine[i].id == ids[4] then table.remove(mine, i) end
+	end
+	-- Живые рейды повторяются, потерянный — нет. Новый рейд автора вытесняет у получателя тот, что
+	-- дольше всех не повторялся.
+	w:Run(C.RAIDS_EVERY * 60 + 60)
+	ok = R.Plan(Spec(c.K, { title = "Наксрамас", start = now + 5 * 86400 }))
+	T.ok(ok)
+	w:Run(30)
+	local titles = {}
+	for _, e in ipairs(SeenAll(c.V, c.K)) do titles[#titles + 1] = e.title end
+	T.same(titles, { "Огненные Недра", "Логово Крыла Тьмы", "Наксрамас" })
+	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
 T.test("raids: расписание переживает /reload, вошедший получает рейд автора не в игре", function()
@@ -197,7 +347,7 @@ T.test("raids: расписание переживает /reload, вошедши
 	T.ok(Seen(c.V, c.A))
 	-- Перезагрузка: у автора рейд на месте и снова уходит, у получателя он сохранён.
 	local A = w:Reload(c.A)
-	T.eq(A.ns.Raids.Mine().title, "Логово Ониксии")
+	T.eq(Mine(A).title, "Логово Ониксии")
 	local V = w:Reload(c.V)
 	T.ok(Seen(V, A), "получатель хранит рейд")
 	-- Автор вышел из игры. Вера заходит с пустой памятью и получает рейд от репортёра своей гильдии.
@@ -211,6 +361,33 @@ T.test("raids: расписание переживает /reload, вошедши
 	T.ok(c.B.ns.Raids.stats.served > 0)
 end)
 
+T.test("raids: рейд и записи тестовых сборок читаются после обновления", function()
+	local w, c = Build()
+	local now = c.K.ns.ServerTime()
+	c.K.ns.char.raids = {
+		mine = {
+			id = now, guild = "Чиллзон", title = "Огненные Недра", start = now + 86400, cap = 40, roles = { t = 2, h = 8, d = 25 },
+			min = 0, minIlvl = 0, note = "", signups = { { key = "вера верная", name = "Вера Верная", roles = { t = 0, h = 1, d = 0 }, at = now } },
+			struck = {},
+		},
+		signed = {},
+		rosters = {},
+	}
+	c.V.ns.char.raids.signed = { [Key(c.A)] = { id = now, state = "signed", roles = { t = 1, h = 0, d = 0 }, title = "Логово", start = now + 86400 } }
+	local K = w:Reload(c.K)
+	local V = w:Reload(c.V)
+	local own = Mine(K)
+	T.ok(own)
+	T.same(own.need, { t = 2, h = 8, d = 25 })
+	T.eq(own.signups[1].state, "pending", "прежние записи ждут решения")
+	T.same(own.banned, {})
+	local s = V.ns.char.raids.signed[V.ns.Raids.Key(Key(c.A), now)]
+	T.ok(s, "запись — по ключу рейда")
+	T.eq(s.author, Key(c.A))
+	NoErrors(K, "Карл")
+	NoErrors(V, "Вера")
+end)
+
 ---------------------------------------------------------------------------
 -- Сохранения и прошлый состав
 ---------------------------------------------------------------------------
@@ -222,7 +399,7 @@ T.test("raids: сохранение автора — «вы в этом рейд
 	for _, cl in ipairs({ c.K, c.A, c.V }) do cl:Fire("UPDATE_INSTANCE_INFO") end
 	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { title = "Огненные Недра, второй заход" })))
 	w:Run(30)
-	T.same(c.K.ns.Raids.Mine().lock, { instance = 409, id = 77001, progress = 3, total = 10 })
+	T.same(Mine(c.K).lock, { instance = 409, id = 77001, progress = 3, total = 10 })
 	T.eq(c.A.ns.Raids.SaveState(Seen(c.A, c.K)), "in")
 	T.eq(c.V.ns.Raids.SaveState(Seen(c.V, c.K)), "other")
 	T.no(c.B.ns.Raids.SaveState(Seen(c.B, c.K)), "Борис не сохранён")
@@ -243,8 +420,8 @@ T.test("raids: прошлый состав запоминается на бос�
 	c.K.party, c.K.raid, c.K.instance = nil, nil, nil
 	c.K.saves = { { name = "Огненные Недра", id = 77001, instance = 409, progress = 1, total = 10 } }
 	c.K:Fire("UPDATE_INSTANCE_INFO")
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K)))
-	local list, place = c.K.ns.Raids.PastRoster()
+	local _, id = c.K.ns.Raids.Plan(Spec(c.K))
+	local list, place = c.K.ns.Raids.PastRoster(id)
 	T.eq(place, "Огненные Недра")
 	local names = {}
 	for _, m in ipairs(list) do names[#names + 1] = m.name end
@@ -254,49 +431,24 @@ T.test("raids: прошлый состав запоминается на бос�
 	w:AddOffline("Чиллзон", c.R.first .. " " .. c.R.surname .. "-" .. c.R.realm, 3, 60, "MAGE", 0)
 	c.K.ns.Roster.Scan()
 	local presence = {}
-	for _, m in ipairs(c.K.ns.Raids.PastRoster()) do presence[m.name] = m.presence end
+	for _, m in ipairs(c.K.ns.Raids.PastRoster(id)) do presence[m.name] = m.presence end
 	T.eq(presence["Рядовой Простой"], "offline")
 	T.eq(presence["Арагорн Светлый"], "online")
 	T.no(presence["Вера Верная"], "о чужой гильдии неизвестно")
 	local before = #c.K.partyInvites
-	T.eq(c.K.ns.Raids.CallRoster(), 2)
+	T.eq(c.K.ns.Raids.CallRoster(id), 2)
 	T.eq(#c.K.partyInvites - before, 2)
 	T.eq(c.K.partyInvites[before + 1], "Арагорн Светлый")
 	T.eq(c.K.partyInvites[before + 2], "Вера Верная")
 	-- Состав хранится у персонажа.
 	local K = w:Reload(c.K)
-	T.eq(#K.ns.Raids.PastRoster(), 3)
+	T.eq(#K.ns.Raids.PastRoster(id), 3)
 	NoErrors(K, "Карл")
 end)
 
 ---------------------------------------------------------------------------
 -- Вкладка
 ---------------------------------------------------------------------------
--- Строки подсказки при наведении на owner.
-local function Tip(c, owner)
-	local lines = {}
-	c.stubs.GameTooltip = true
-	c.env.GameTooltip = {
-		SetOwner = function() end, Show = function() end, Hide = function() end,
-		AddLine = function(_, text) lines[#lines + 1] = text end,
-	}
-	owner:GetScript("OnEnter")(owner)
-	return table.concat(lines, "\n")
-end
-
--- Строка рейда автора на доске.
-local function RaidRow(viewer, author)
-	for _, r in ipairs(viewer.ns.GroupsPane.frames.rows) do
-		if r:IsShown() and r.it and r.it.raid and r.it.key == Key(author) then return r end
-	end
-end
-
-local function Header(viewer, text)
-	for _, r in ipairs(viewer.ns.GroupsPane.frames.rows) do
-		if r:IsShown() and r.header:GetText() == text then return r end
-	end
-end
-
 T.test("raids pane: офицер планирует рейд из формы, рядовой кнопки не видит, рейд — на доске у всех", function()
 	local w, c = Build()
 	local L = c.K.ns.L
@@ -311,33 +463,54 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.no(f.idle:IsShown())
 	T.ok(rp.form:IsShown())
 	T.eq(rp.form.title:GetText(), L.RAIDS_FORM_NEW)
+	-- По умолчанию — сорок мест и обычный состав для них.
+	T.eq(rp.form.need.t:GetText(), "3")
+	T.eq(rp.form.need.h:GetText(), "8")
+	T.eq(rp.form.need.d:GetText(), "28")
+	T.ok(rp.form.seats:GetText():find(L.RAIDS_NEED_SEATS:format(39, 39), 1, true))
 	-- Подписи дней — день недели и число по часам игрока.
 	local t = os.date("*t", c.K.ns.ServerTime() + 2 * 86400)
 	T.eq(rp.form.days[3].label:GetText(), L.RAIDS_DAY_CHIP:format(L.RAIDS_WEEKDAY[t.wday], t.day))
 	-- Без названия не уходит.
 	rp.form.submit:Click()
-	T.no(c.K.ns.Raids.Mine())
+	T.eq(#c.K.ns.Raids.Mine(), 0)
 	T.eq(c.K:Saw(L.RAIDS_WHY_TITLE), 1)
 	-- Время с ошибкой.
 	rp.form.name:SetText("Логово Ониксии")
 	rp.form.hour:SetText("25")
 	rp.form.submit:Click()
-	T.no(c.K.ns.Raids.Mine())
+	T.eq(#c.K.ns.Raids.Mine(), 0)
 	T.eq(c.K:Saw(L.RAIDS_WHY_TIME), 1)
 	rp.form.days[3]:Click()
 	rp.form.hour:SetText("21")
 	rp.form.minute:SetText("30")
+	-- Десять мест: состав подставляется под них.
 	rp.form.caps[1]:Click()
-	rp.form.steppers[1].minus:Click()
-	rp.form.min:SetText("60")
+	T.eq(rp.form.need.t:GetText(), "2")
+	T.eq(rp.form.need.h:GetText(), "2")
+	T.eq(rp.form.need.d:GetText(), "5")
+	-- Бойцов больше, чем мест: счётчик красный, рейд не уходит.
+	Type(rp.form.need.d, "20")
+	T.ok(rp.form.seats:GetText():find(L.RAIDS_NEED_OVER:format(24, 9), 1, true))
+	rp.form.submit:Click()
+	T.eq(#c.K.ns.Raids.Mine(), 0)
+	T.eq(c.K:Saw(L.RAIDS_WHY_TOOMANY:format(9)), 1)
+	Type(rp.form.need.d, "5")
+	Type(rp.form.need.t, "1")
+	T.ok(rp.form.seats:GetText():find(L.RAIDS_NEED_SEATS:format(8, 9), 1, true))
+	-- Пустые «уровень от» и «ilvl от» — подсказка «любой».
+	T.ok(rp.form.min.hint:IsShown())
+	T.eq(rp.form.min.hint:GetText(), L.RAIDS_FIELD_ANY)
+	Type(rp.form.min, "60")
+	T.no(rp.form.min.hint:IsShown(), "с числом подсказки нет")
 	rp.form.ilvl:SetText("50")
 	rp.form.note:SetText("с зельями огня")
 	rp.form.submit:Click()
-	local mine = c.K.ns.Raids.Mine()
+	local mine = Mine(c.K)
 	T.ok(mine, "рейд запланирован")
 	T.eq(mine.title, "Логово Ониксии")
 	T.eq(mine.cap, 10)
-	T.same(mine.roles, { t = 1, h = 8, d = 30 })
+	T.same(mine.need, { t = 1, h = 2, d = 5 })
 	T.eq(mine.min, 60)
 	T.eq(mine.minIlvl, 50)
 	T.eq(mine.note, "с зельями огня")
@@ -345,17 +518,23 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.eq(at.hour, 21)
 	T.eq(at.min, 30)
 	T.eq(c.K.ns.Views.RaidDay(mine.start), 2)
-	-- После формы — свой рейд.
+	-- После формы — свой рейд: вкладка рейда и «+ Новый».
 	T.ok(rp.view:IsShown())
 	T.no(rp.form:IsShown())
+	T.eq(c.K.ns.RaidsPane.Current(), mine.id)
+	T.ok(rp.tabs[1]:IsShown())
+	T.eq(rp.tabs[1].raid, mine.id)
+	T.eq(rp.tabs[2].label:GetText(), L.RAIDS_NEW_TAB)
 	T.eq(rp.view.name:GetText(), "Логово Ониксии")
 	T.eq(rp.view.save:GetText(), L.RAIDS_MY_SAVE_NONE)
-	-- Записавшихся и прошлого состава пока нет: разделы пустые, звать некого.
-	T.eq(rp.headers[1].text:GetText(), L.RAIDS_SIGNUPS:format(0))
-	T.no(rp.headers[1].call:IsShown())
-	T.eq(rp.nones[1]:GetText(), L.RAIDS_SIGNUPS_NONE)
-	T.eq(rp.nones[2]:GetText(), L.RAIDS_PAST_NONE)
-	T.no(rp.headers[2].call:IsShown(), "прошлого состава нет")
+	-- Ждущих, состава и прошлого состава пока нет: разделы пустые, звать некого.
+	T.eq(rp.headers[1].text:GetText(), L.RAIDS_PENDING_HEADER:format(0))
+	T.eq(rp.headers[2].text:GetText(), L.RAIDS_ROSTER_HEADER:format(1, 10))
+	T.no(rp.headers[2].call:IsShown())
+	T.eq(rp.nones[1]:GetText(), L.RAIDS_PENDING_NONE)
+	T.eq(rp.nones[2]:GetText(), L.RAIDS_ROSTER_NONE)
+	T.eq(rp.nones[3]:GetText(), L.RAIDS_PAST_NONE)
+	T.no(rp.headers[3].call:IsShown(), "прошлого состава нет")
 	-- Свой рейд на доске — последним разделом.
 	local own = RaidRow(c.K, c.K)
 	T.ok(own)
@@ -367,14 +546,26 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.eq(f.idle.raid:GetText(), L.RAIDS_MINE_BUTTON)
 	own:Click()
 	T.ok(f.raids:IsShown(), "щелчок по своему рейду открывает его")
-	-- У чужой гильдии рейд на доске; уровень ниже нужного — оранжевое «с 60 уровня» вместо срока.
+	-- Второй рейд — из вкладки «+ Новый»; вкладки переключают рейды.
+	w:Run(c.K.ns.Config.RAIDS_PLAN_GAP + 1)
+	rp.tabs[2]:Click()
+	T.ok(rp.form:IsShown())
+	T.eq(rp.form.title:GetText(), L.RAIDS_FORM_NEW)
+	rp.form.name:SetText("Огненные Недра")
+	rp.form.days[5]:Click()
+	rp.form.submit:Click()
+	T.eq(#c.K.ns.Raids.Mine(), 2)
+	T.eq(rp.view.name:GetText(), "Огненные Недра")
+	T.eq(rp.tabs[3].label:GetText(), L.RAIDS_NEW_TAB)
+	rp.tabs[1]:Click()
+	T.eq(rp.view.name:GetText(), "Логово Ониксии")
+	-- У чужой гильдии рейды на доске; уровень ниже нужного — оранжевое «с 60 уровня» вместо срока.
 	w:Run(30)
 	c.V.level = 58
 	c.V.ns.UI.Toggle("groups")
-	local row = RaidRow(c.V, c.K)
+	local row = RaidRow(c.V, c.K, "Логово Ониксии")
 	T.ok(row, "рейд на доске у Веры")
-	T.ok(Header(c.V, L.RAIDS_SECTION:format(1)))
-	T.ok(row.sub:GetText():find("Логово Ониксии", 1, true))
+	T.ok(Header(c.V, L.RAIDS_SECTION:format(2)))
 	T.ok(row.sub:GetText():find(c.V.ns.Views.RaidWhen(mine.start), 1, true))
 	T.ok(row.status:GetText():find(L.GROUPS_NEED_LEVEL:format(60), 1, true))
 	T.eq(row.detail:GetText(), "1/10")
@@ -384,22 +575,24 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	-- «Подхожу» скрывает рейд, куда не пускает уровень; «Рейды» оставляет только рейды.
 	local fv = c.V.ns.GroupsPane.frames
 	fv.only[2]:Click()
-	T.no(RaidRow(c.V, c.K), "Подхожу")
+	T.no(RaidRow(c.V, c.K, "Логово Ониксии"), "Подхожу")
 	fv.only[2]:Click()
-	T.ok(RaidRow(c.V, c.K))
+	T.ok(RaidRow(c.V, c.K, "Логово Ониксии"))
 	fv.filters.D:Click()
 	T.no(RaidRow(c.V, c.K), "в подземельях расписания нет")
 	fv.filters.R:Click()
 	T.ok(RaidRow(c.V, c.K))
-	-- Отмена — вторым нажатием.
+	-- Отмена — вторым нажатием; в панели остаётся второй рейд.
 	rp.view.cancel:Click()
-	T.ok(c.K.ns.Raids.Mine(), "первое нажатие только спрашивает")
+	T.eq(#c.K.ns.Raids.Mine(), 2, "первое нажатие только спрашивает")
 	T.eq(rp.view.cancel:GetText(), L.RAIDS_CANCEL_SURE)
 	rp.view.cancel:Click()
-	T.no(c.K.ns.Raids.Mine())
-	T.no(f.raids:IsShown())
+	T.eq(#c.K.ns.Raids.Mine(), 1)
+	T.ok(f.raids:IsShown())
+	T.eq(rp.view.name:GetText(), "Огненные Недра")
 	w:Run(15)
-	T.no(RaidRow(c.V, c.K), "отменён у Веры")
+	T.no(RaidRow(c.V, c.K, "Логово Ониксии"), "отменён у Веры")
+	T.ok(RaidRow(c.V, c.K, "Огненные Недра"))
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
@@ -420,15 +613,17 @@ T.test("raids pane: сохранение в чужом рейде, прошлы�
 	c.K.ns.GroupsPane.frames.idle.raid:Click()
 	T.ok(rp.view:IsShown())
 	T.eq(rp.view.save:GetText(), L.RAIDS_MY_SAVE:format(1, 10))
-	T.ok(rp.headers[2].text:GetText():find("Огненные Недра (2)", 1, true))
-	T.ok(rp.members[1]:IsShown())
-	T.ok(rp.members[1].name:GetText():find("Арагорн Светлый", 1, true))
-	T.eq(rp.members[1].right:GetText(), L.RAIDS_PAST_ONLINE)
-	T.eq(rp.members[2].right:GetText(), "", "о чужой гильдии неизвестно")
-	T.no(rp.members[1].strike:IsShown(), "прошлый состав не вычёркивают")
-	T.ok(rp.headers[2].call:IsShown())
+	T.ok(rp.headers[3].text:GetText():find("Огненные Недра (2)", 1, true))
+	local a = Player(c.K, "Арагорн Светлый")
+	T.ok(a)
+	T.eq(a.it.kind, "past")
+	T.ok(a.info:GetText():find(L.RAIDS_PAST_ONLINE, 1, true))
+	T.eq(Player(c.K, "Вера Верная").info:GetText(), "", "о чужой гильдии неизвестно")
+	T.no(a.decline:IsShown(), "прошлый состав не отклоняют")
+	T.no(a.ban:IsShown())
+	T.ok(rp.headers[3].call:IsShown())
 	local before = #c.K.partyInvites
-	c.K:Hardware(function() rp.headers[2].call:Click() end)
+	c.K:Hardware(function() rp.headers[3].call:Click() end)
 	T.eq(#c.K.partyInvites - before, 2)
 	T.eq(c.K:Saw(L.RAIDS_CALLED:format(2)), 1)
 	-- Вера сохранена в другом рейде Огненных Недр.
@@ -447,16 +642,18 @@ T.test("raids pane: сохранение в чужом рейде, прошлы�
 	c.A.ns.UI.Toggle("groups")
 	T.ok(RaidRow(c.A, c.K).detail:GetText():find(L.RAIDS_SAVE_IN, 1, true))
 	-- Правка из своего рейда: форма с прежними полями.
-	local start = c.K.ns.Raids.Mine().start
+	local start = Mine(c.K).start
 	rp.view.edit:Click()
 	T.ok(rp.form:IsShown())
 	T.eq(rp.form.title:GetText(), L.RAIDS_FORM_EDIT)
 	T.eq(rp.form.name:GetText(), "Огненные Недра")
+	T.eq(rp.form.need.d:GetText(), "25")
 	rp.form.note:SetText("второй заход")
 	rp.form.submit:Click()
-	T.eq(c.K.ns.Raids.Mine().note, "второй заход")
+	T.eq(Mine(c.K).note, "второй заход")
+	T.eq(#c.K.ns.Raids.Mine(), 1, "правка — не новый рейд")
 	-- Время в форме — до минуты: секунды сбора отбрасываются, день и час те же.
-	T.eq(c.K.ns.Raids.Mine().start, start - start % 60)
+	T.eq(Mine(c.K).start, start - start % 60)
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
@@ -475,18 +672,26 @@ T.test("raids codec: запись, выписка и ответ автора", f
 	T.no(Codec.DecodeRaidSignup("GA" .. msg:sub(3)), "заявка в группу — не запись в рейд")
 	T.eq(Codec.DecodeRaidLeave(Codec.EncodeRaidLeave(1794412800)), 1794412800)
 	T.no(Codec.DecodeRaidLeave("GC~abc"))
-	for _, answer in ipairs({ "A", "D", "F" }) do
-		local id, got = Codec.DecodeRaidReply(Codec.EncodeRaidReply(1794412800, answer))
+	for _, answer in ipairs({ "W", "D", "B", "F" }) do
+		local wire = Codec.EncodeRaidReply(1794412800, answer, "h")
+		T.eq(wire, "GD~1794412800~" .. answer, "роль — только у A")
+		local id, got, role = Codec.DecodeRaidReply(wire)
 		T.eq(id, 1794412800)
 		T.eq(got, answer)
+		T.no(role)
 	end
+	T.eq(Codec.EncodeRaidReply(1794412800, "A", "h"), "GD~1794412800~A~h")
+	T.eq(select(3, Codec.DecodeRaidReply("GD~1794412800~A~h")), "h")
+	T.eq(Codec.EncodeRaidReply(1794412800, "A", "x"), "GD~1794412800~A", "неизвестная роль не пишется")
+	T.no(select(3, Codec.DecodeRaidReply("GD~1794412800~A")), "принят без роли")
 	T.no(Codec.DecodeRaidReply("GD~1794412800~X"), "неизвестный ответ")
 end)
 
-T.test("raids signup: запись с доски, ответ автора, места у всех и выписка", function()
+T.test("raids signup: запись ждёт решения, автор принимает ролью, места и роли у всех, выписка", function()
 	local w, c = Build()
 	local L, C = c.K.ns.L, c.K.ns.Config
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { cap = 10 })))
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K, { cap = 10, need = { t = 2, h = 2, d = 5 } }))
 	w:Run(30)
 	c.V.ns.UI.Toggle("groups")
 	local row = RaidRow(c.V, c.K)
@@ -497,66 +702,77 @@ T.test("raids signup: запись с доски, ответ автора, ме�
 	T.eq(c.V:Saw(L.GROUPS_WHY_ROLES), 1)
 	T.no(c.V.ns.Raids.MySignup(Seen(c.V, c.K)))
 	c.V.ns.Groups.SetRole("h", true)
+	c.V.ns.Groups.SetRole("d", true)
 	RaidRow(c.V, c.K).button:Click()
 	w:Run(10)
-	local list = c.K.ns.Raids.Signups()
+	-- У автора запись ждёт решения и места не занимает.
+	local list = R.Signups(id)
 	T.eq(#list, 1)
 	T.eq(list[1].name, "Вера Верная")
+	T.eq(list[1].state, "pending")
 	T.eq(list[1].guild, "Чиллзон Север", "гильдия — из сертификата")
-	T.eq(list[1].class, "DRUID")
-	T.same(list[1].roles, { t = 0, h = 1, d = 0 })
-	T.eq(c.K:Saw(L.RAIDS_SIGNUP:format("Огненные Недра", "Вера Верная", c.K.ns.Groups.RoleText({ t = 0, h = 1, d = 0 }))), 1)
-	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "signed")
-	T.eq(c.V:Saw(L.RAIDS_SIGNED:format("Карл Великий", "Огненные Недра")), 1)
+	T.same(list[1].roles, { t = 0, h = 1, d = 1 })
+	T.eq(c.K:Saw(L.RAIDS_SIGNUP:format("Огненные Недра", "Вера Верная", c.K.ns.Groups.RoleText({ t = 0, h = 1, d = 1 }))), 1)
+	T.eq(R.Size(id), 1)
+	T.eq(R.Waiting(), 1, "кружок на значке «Группы»")
+	-- У Веры — «ждёт решения».
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "pending")
+	T.eq(c.V:Saw(L.RAIDS_PENDING:format("Огненные Недра", "Карл Великий")), 1)
 	row = RaidRow(c.V, c.K)
 	T.eq(row.button:GetText(), L.GROUPS_LEAVE)
-	T.ok(row.detail:GetText():find(L.GROUPS_YOU_SIGNED, 1, true))
-	local ok, why = c.V.ns.Raids.SignUp(Key(c.K))
+	T.ok(row.detail:GetText():find(L.RAIDS_YOU_PENDING, 1, true))
+	T.ok(Tip(c.V, row):find(L.RAIDS_TIP_PENDING, 1, true))
+	local ok, why = c.V.ns.Raids.SignUp(Seen(c.V, c.K).key)
 	T.no(ok)
 	T.eq(why, "already")
-	-- Место занято у всех: правка рейда уходит не чаще RAIDS_UPDATE_GAP.
-	T.eq(c.K.ns.Raids.Size(), 2)
+	-- Ролей две: без выбора не принять.
+	ok, why = R.Accept(id, Key(c.V))
+	T.no(ok)
+	T.eq(why, "role")
+	T.no(R.Accept(id, Key(c.V), "t"), "танком она не записывалась")
+	-- Автор принимает её лекарем: место занято, лекарей ищут на одного меньше.
+	T.ok(R.Accept(id, Key(c.V), "h"))
+	T.eq(R.Size(id), 2)
+	T.same(R.Left(id), { t = 2, h = 1, d = 5 })
+	T.eq(R.Waiting(), 0)
+	w:Run(5)
+	local s = c.V.ns.Raids.MySignup(Seen(c.V, c.K))
+	T.eq(s.state, "signed")
+	T.eq(s.as, "h")
+	T.eq(c.V:Saw(L.RAIDS_ACCEPTED:format("Карл Великий", "Огненные Недра", c.V.ns.Groups.RoleText({ h = 1 }))), 1)
+	T.ok(RaidRow(c.V, c.K).detail:GetText():find(L.RAIDS_YOU_IN, 1, true))
+	-- Правка рейда уходит не чаще RAIDS_UPDATE_GAP.
 	w:Run(C.RAIDS_UPDATE_GAP + 10)
-	T.eq(Seen(c.B, c.K).size, 2)
-	T.eq(Seen(c.A, c.K).size, 2)
-	-- Выписка: автору уходит GC, запись снята у обоих.
+	for _, viewer in ipairs({ c.B, c.A }) do
+		T.eq(Seen(viewer, c.K).size, 2)
+		T.same(Seen(viewer, c.K).roles, { t = 2, h = 1, d = 5 })
+	end
+	-- Выписка: автору уходит GC, запись снята у обоих, лекарь снова нужен.
 	RaidRow(c.V, c.K).button:Click()
 	w:Run(10)
-	T.eq(#c.K.ns.Raids.Signups(), 0)
+	T.eq(#R.Signups(id), 0)
 	T.eq(c.K:Saw(L.RAIDS_LEFT:format("Вера Верная", "Огненные Недра")), 1)
 	T.no(c.V.ns.Raids.MySignup(Seen(c.V, c.K)))
 	T.eq(RaidRow(c.V, c.K).button:GetText(), L.GROUPS_APPLY)
 	w:Run(C.RAIDS_SIGN_LOST + 10)
-	T.no(c.V.ns.char.raids.signed[Key(c.K)], "сервер не сказал, что автора нет: выписка дошла")
+	T.no(c.V.ns.char.raids.signed[Seen(c.V, c.K).key], "сервер не сказал, что автора нет: выписка дошла")
 	T.eq(Seen(c.B, c.K).size, 1)
+	T.same(Seen(c.B, c.K).roles, { t = 2, h = 2, d = 5 })
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
-
--- Вышел из игры: в ростере гильдии он остаётся, как в игре. Вернулся — /reload с теми же сохранениями.
-local function Away(w, cl)
-	cl:Logout()
-	w:AddOffline(cl.guild, cl.first .. " " .. cl.surname .. "-" .. cl.realm, cl.rank, cl.level, cl.class, 0)
-end
-
-local function Back(w, cl)
-	local members = w.guilds[cl.guild].members
-	for i = #members, 1, -1 do
-		if members[i].full == cl.first .. " " .. cl.surname .. "-" .. cl.realm then table.remove(members, i) end
-	end
-	return w:Reload(cl)
-end
 
 T.test("raids signup: автор не в игре — запись ждёт его повтора", function()
 	local w, c = Build()
 	local L = c.K.ns.L
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K)))
+	local _, id = c.K.ns.Raids.Plan(Spec(c.K))
 	w:Run(30)
+	local key = Seen(c.V, c.K).key
 	Away(w, c.K)
 	w:Run(30)
 	-- Вера в другой гильдии и не знает, в игре ли автор: шёпот уходит, сервер отвечает «нет в
 	-- игре», запись ждёт.
 	c.V.ns.Groups.SetRole("d", true)
-	T.ok(c.V.ns.Raids.SignUp(Key(c.K)))
+	T.ok(c.V.ns.Raids.SignUp(key))
 	w:Run(10)
 	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "queued")
 	c.V.ns.UI.Toggle("groups")
@@ -569,127 +785,175 @@ T.test("raids signup: автор не в игре — запись ждёт ег
 	T.ok(Seen(c.R, c.K), "рейд согильдийца не в игре остаётся")
 	c.R.ns.Groups.SetRole("t", true)
 	local sent = c.R.ns.Comm.stats.sent
-	T.ok(c.R.ns.Raids.SignUp(Key(c.K)))
+	T.ok(c.R.ns.Raids.SignUp(key))
 	T.eq(c.R.ns.Raids.MySignup(Seen(c.R, c.K)).state, "queued")
 	T.eq(c.R.ns.Comm.stats.sent, sent, "шёпота нет")
-	-- Автор вернулся и повторил рейд: обе записи доходят.
+	-- Автор вернулся и повторил рейд: обе записи доходят и ждут его решения.
 	local K = Back(w, c.K)
 	w:Run(K.ns.Config.RAIDS_LOGIN_DELAY + 30)
 	local names = {}
-	for _, s in ipairs(K.ns.Raids.Signups()) do names[#names + 1] = s.name end
+	for _, s in ipairs(K.ns.Raids.Signups(id)) do names[#names + 1] = s.name end
 	table.sort(names)
 	T.same(names, { "Вера Верная", "Рядовой Простой" })
-	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, K)).state, "signed")
-	T.eq(c.R.ns.Raids.MySignup(Seen(c.R, K)).state, "signed")
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, K)).state, "pending")
+	T.eq(c.R.ns.Raids.MySignup(Seen(c.R, K)).state, "pending")
 	-- Выписка, пока автора нет: тоже ждёт его.
 	Away(w, K)
 	w:Run(30)
-	T.ok(c.V.ns.Raids.Leave(Key(K)))
+	T.ok(c.V.ns.Raids.Leave(key))
 	T.no(c.V.ns.Raids.MySignup(Seen(c.V, K)), "у себя выписан сразу")
 	w:Run(10)
-	T.eq(c.V.ns.char.raids.signed[Key(K)].state, "leaving", "автор ещё не знает")
+	T.eq(c.V.ns.char.raids.signed[key].state, "leaving", "автор ещё не знает")
 	K = Back(w, K)
 	w:Run(K.ns.Config.RAIDS_LOGIN_DELAY + K.ns.Config.RAIDS_SIGN_LOST + 30)
-	T.eq(#K.ns.Raids.Signups(), 1)
-	T.eq(K.ns.Raids.Signups()[1].name, "Рядовой Простой")
-	T.no(c.V.ns.char.raids.signed[Key(K)])
+	T.eq(#K.ns.Raids.Signups(id), 1)
+	T.eq(K.ns.Raids.Signups(id)[1].name, "Рядовой Простой")
+	T.no(c.V.ns.char.raids.signed[key])
 	for _, cl in ipairs({ K, c.V, c.R }) do NoErrors(cl, cl:Name()) end
 end)
 
-T.test("raids signup: мест нет, вычеркнуть и отмена рейда", function()
+T.test("raids signup: мест нет, отклонить, закрыть запись и вернуть, отмена рейда", function()
 	local w, c = Build()
 	local L, C = c.K.ns.L, c.K.ns.Config
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { cap = 2 })))
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K, { cap = 2 }))
 	w:Run(30)
 	for _, cl in ipairs({ c.V, c.B, c.A }) do cl.ns.Groups.SetRole("d", true) end
-	-- Вера и Борис записываются разом на последнее место: Вера первой, Борису — «мест нет».
-	T.ok(c.V.ns.Raids.SignUp(Key(c.K)))
-	T.ok(c.B.ns.Raids.SignUp(Key(c.K)))
+	local key = Seen(c.V, c.K).key
+	-- Ждущие места не занимают: записываются оба.
+	T.ok(c.V.ns.Raids.SignUp(key))
+	T.ok(c.B.ns.Raids.SignUp(key))
 	w:Run(10)
-	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "signed")
-	T.eq(c.B.ns.Raids.MySignup(Seen(c.B, c.K)).state, "full")
-	T.eq(c.B:Saw(L.RAIDS_FULL:format("Огненные Недра")), 1)
-	T.eq(#c.K.ns.Raids.Signups(), 1)
-	-- Правка рейда дошла: записаться нельзя уже у себя.
-	w:Run(C.RAIDS_UPDATE_GAP + 10)
-	local ok, why = c.A.ns.Raids.SignUp(Key(c.K))
-	T.no(ok)
-	T.eq(why, "noroom")
-	-- Карл вычёркивает Веру из «Моего рейда».
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "pending")
+	T.eq(c.B.ns.Raids.MySignup(Seen(c.B, c.K)).state, "pending")
+	T.eq(R.Waiting(), 2)
+	-- Карл принимает Веру из панели: последнее место занято, Бориса уже не принять.
 	c.K.ns.UI.Toggle("groups")
 	c.K.ns.GroupsPane.frames.idle.raid:Click()
 	local rp = c.K.ns.RaidsPane.frames
-	T.eq(rp.headers[1].text:GetText(), L.RAIDS_SIGNUPS:format(1))
-	T.ok(rp.headers[1].call:IsShown())
-	T.eq(rp.headers[1].call:GetText(), L.RAIDS_CALL_SIGNUPS)
-	T.ok(rp.members[1].name:GetText():find("Вера Верная", 1, true))
-	T.ok(rp.members[1].strike:IsShown())
-	rp.members[1].strike:Click()
-	w:Run(10)
-	T.eq(#c.K.ns.Raids.Signups(), 0)
-	T.eq(rp.headers[1].text:GetText(), L.RAIDS_SIGNUPS:format(0))
-	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "declined")
-	T.eq(c.V:Saw(L.RAIDS_STRUCK:format("Карл Великий", "Огненные Недра")), 1)
-	ok, why = c.V.ns.Raids.SignUp(Key(c.K))
+	T.eq(rp.headers[1].text:GetText(), L.RAIDS_PENDING_HEADER:format(2))
+	local vera = Player(c.K, "Вера Верная")
+	T.eq(vera.it.kind, "pending")
+	T.ok(vera.accept.d:IsShown(), "принять бойцом")
+	T.no(vera.accept.t:IsShown(), "танком не записывалась")
+	T.ok(vera.decline:IsShown())
+	T.ok(vera.ban:IsShown())
+	T.ok(Tip(c.K, vera.accept.d):find(L.RAIDS_ACCEPT_AS:format(L.GROUPS_ROLE_D_CAP), 1, true))
+	vera.accept.d:Click()
+	T.eq(R.Size(id), 2)
+	T.eq(rp.headers[2].text:GetText(), L.RAIDS_ROSTER_HEADER:format(2, 2))
+	T.ok(rp.headers[2].call:IsShown())
+	T.eq(rp.headers[2].call:GetText(), L.RAIDS_CALL_SIGNUPS)
+	vera = Player(c.K, "Вера Верная")
+	T.eq(vera.it.kind, "accepted")
+	T.no(vera.accept.d:IsShown())
+	T.ok(Tip(c.K, vera.decline):find(L.RAIDS_REMOVE, 1, true))
+	local ok, why = R.Accept(id, Key(c.B), "d")
 	T.no(ok)
-	T.eq(why, "declined")
-	c.V.ns.UI.Toggle("groups")
-	T.ok(RaidRow(c.V, c.K).status:GetText():find(L.RAIDS_YOU_STRUCK, 1, true))
-	-- Место освободилось. Вера сняла отметку у себя, но автор помнит: снова «вычеркнуты».
+	T.eq(why, "noroom")
+	-- Арагорн ещё видит свободное место и записывается: автор отвечает «мест нет».
+	T.ok(c.A.ns.Raids.SignUp(key))
+	w:Run(5)
+	T.eq(c.A.ns.Raids.MySignup(Seen(c.A, c.K)).state, "full")
+	T.eq(c.A:Saw(L.RAIDS_FULL:format("Огненные Недра")), 1)
+	T.eq(R.Waiting(), 1, "ждёт решения только Борис")
+	-- Правка рейда дошла: записаться нельзя уже у себя.
 	w:Run(C.RAIDS_UPDATE_GAP + 10)
-	T.eq(Seen(c.V, c.K).size, 1)
-	T.ok(c.V.ns.Raids.Leave(Key(c.K)))
-	T.ok(c.V.ns.Raids.SignUp(Key(c.K)))
-	w:Run(10)
+	ok, why = c.A.ns.Raids.SignUp(key)
+	T.no(ok)
+	T.eq(why, "noroom")
+	-- Карл убирает Веру из состава: она «отклонена» и может записаться снова, когда есть место.
+	Player(c.K, "Вера Верная").decline:Click()
+	w:Run(5)
+	T.eq(R.Size(id), 1)
 	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "declined")
-	-- Борису, которому не хватило места, — снова «Записаться».
-	c.B.ns.UI.Toggle("groups")
-	local row = RaidRow(c.B, c.K)
-	T.eq(row.button:GetText(), L.GROUPS_APPLY)
+	T.eq(c.V:Saw(L.RAIDS_DECLINED:format("Карл Великий", "Огненные Недра")), 1)
+	w:Run(C.RAIDS_UPDATE_GAP + 10)
+	c.V.ns.UI.Toggle("groups")
+	local row = RaidRow(c.V, c.K)
+	T.eq(row.button:GetText(), L.GROUPS_APPLY, "записаться снова")
+	T.ok(row.detail:GetText():find(L.RAIDS_YOU_DECLINED, 1, true))
 	row.button:Click()
 	w:Run(10)
-	T.eq(c.B.ns.Raids.MySignup(Seen(c.B, c.K)).state, "signed")
-	-- Отмена рейда снимает запись.
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "pending")
+	-- Закрыть запись: снимается, и снова в этот рейд она не запишется.
+	Player(c.K, "Вера Верная").ban:Click()
+	w:Run(5)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "banned")
+	T.eq(c.V:Saw(L.RAIDS_BANNED:format("Карл Великий", "Огненные Недра")), 1)
+	ok, why = c.V.ns.Raids.SignUp(key)
+	T.no(ok)
+	T.eq(why, "banned")
+	T.no(c.V.ns.Raids.Leave(key), "выписаться нечего")
+	row = RaidRow(c.V, c.K)
+	T.no(row.button:IsShown())
+	T.ok(row.status:GetText():find(L.RAIDS_YOU_BANNED, 1, true))
+	-- Даже если Вера забыла запрет у себя (другой компьютер), автор отвечает тем же.
+	c.V.ns.char.raids.signed[key] = nil
+	T.ok(c.V.ns.Raids.SignUp(key))
+	w:Run(10)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "banned")
+	T.eq(#R.Signups(id), 1, "в списке только Борис")
+	-- В панели — раздел «Запись закрыта» с кнопкой «Вернуть».
+	T.eq(rp.headers[3].text:GetText(), L.RAIDS_BANNED_HEADER:format(1))
+	vera = Player(c.K, "Вера Верная")
+	T.eq(vera.it.kind, "banned")
+	T.ok(vera.unban:IsShown())
+	vera.unban:Click()
+	w:Run(5)
+	T.eq(#R.Banned(id), 0)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "declined", "запись снова открыта")
+	T.eq(c.V:Saw(L.RAIDS_UNBANNED:format("Карл Великий", "Огненные Недра")), 1)
+	T.ok(c.V.ns.Raids.SignUp(key))
+	w:Run(10)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "pending")
+	-- Отмена рейда снимает записи.
 	rp.view.cancel:Click()
 	rp.view.cancel:Click()
 	w:Run(15)
-	T.no(c.B.ns.char.raids.signed[Key(c.K)])
+	T.no(c.B.ns.char.raids.signed[key])
 	T.eq(c.B:Saw(L.RAIDS_CANCELLED:format("Огненные Недра")), 1)
-	T.eq(c.V:Saw(L.RAIDS_CANCELLED:format("Огненные Недра")), 0, "вычеркнутой отмена не пишется")
+	T.eq(c.V:Saw(L.RAIDS_CANCELLED:format("Огненные Недра")), 1)
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
-T.test("raids signup: записи переживают /reload, «Позвать всех» зовёт записавшихся", function()
+T.test("raids signup: записи переживают /reload, «Позвать всех» зовёт принятых", function()
 	local w, c = Build()
 	local L = c.K.ns.L
-	T.ok(c.K.ns.Raids.Plan(Spec(c.K)))
+	local _, id = c.K.ns.Raids.Plan(Spec(c.K))
 	w:Run(30)
-	for _, cl in ipairs({ c.A, c.V }) do
+	for _, cl in ipairs({ c.A, c.V, c.B }) do
 		cl.ns.Groups.SetRole("t", true)
-		T.ok(cl.ns.Raids.SignUp(Key(c.K)))
+		T.ok(cl.ns.Raids.SignUp(Seen(cl, c.K).key))
 	end
 	w:Run(10)
+	T.ok(c.K.ns.Raids.Accept(id, Key(c.A)))
+	T.ok(c.K.ns.Raids.Accept(id, Key(c.V)))
+	w:Run(5)
 	local K = w:Reload(c.K)
 	local V = w:Reload(c.V)
-	T.eq(#K.ns.Raids.Signups(), 2, "у автора")
+	T.eq(#K.ns.Raids.Signups(id, "accepted"), 2, "у автора")
+	T.eq(#K.ns.Raids.Signups(id, "pending"), 1)
+	T.eq(K.ns.Raids.Waiting(), 1)
 	T.eq(V.ns.Raids.MySignup(Seen(V, K)).state, "signed", "у записавшегося")
 	w:Run(K.ns.Config.RAIDS_LOGIN_DELAY + 30)
 	T.eq(V.ns.Raids.MySignup(Seen(V, K)).state, "signed", "повтор рейда записи не трогает")
-	T.eq(#K.ns.Raids.Signups(), 2)
+	T.same(Seen(c.B, K).roles, { t = 0, h = 8, d = 25 }, "двое танков приняты")
 	local presence = {}
-	for _, s in ipairs(K.ns.Raids.Signups()) do presence[s.name] = s.presence or "?" end
+	for _, s in ipairs(K.ns.Raids.Signups(id, "accepted")) do presence[s.name] = s.presence or "?" end
 	T.same(presence, { ["Арагорн Светлый"] = "online", ["Вера Верная"] = "?" })
 	K.ns.UI.Toggle("groups")
 	K.ns.GroupsPane.frames.idle.raid:Click()
 	local rp = K.ns.RaidsPane.frames
-	T.eq(rp.headers[1].text:GetText(), L.RAIDS_SIGNUPS:format(2))
-	T.eq(rp.members[1].right:GetText(), L.RAIDS_PAST_ONLINE)
+	T.eq(rp.headers[2].text:GetText(), L.RAIDS_ROSTER_HEADER:format(3, 40))
+	T.ok(Player(K, "Арагорн Светлый").info:GetText():find(L.RAIDS_PAST_ONLINE, 1, true))
+	-- Зовут только принятых: Борис ждёт решения.
 	local before = #K.partyInvites
-	K:Hardware(function() rp.headers[1].call:Click() end)
+	K:Hardware(function() rp.headers[2].call:Click() end)
 	T.eq(#K.partyInvites - before, 2)
 	T.eq(K:Saw(L.RAIDS_CALLED:format(2)), 1)
 	-- В группе — отметка, второй раз их не зовут.
 	K.party = { c.A, V }
-	T.eq(K.ns.Raids.CallSignups(), 0)
+	T.eq(K.ns.Raids.CallSignups(id), 0)
 	for _, cl in ipairs({ K, V, c.A }) do NoErrors(cl, cl:Name()) end
 end)
