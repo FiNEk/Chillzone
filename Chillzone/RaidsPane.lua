@@ -308,7 +308,7 @@ local function Decided(ok, why, arg)
 end
 
 -- Строка игрока: имя с ролями, ниже — гильдия, уровень, ilvl и в игре ли. Справа — кнопки по виду
--- строки (Views.RaidViewRows). Щелчок — шёпот, Shift — снаряжение.
+-- строки (Views.RaidViewRows). Щелчок — снаряжение, Shift — шёпот.
 local function PlayerRow(i)
 	local r = playerRows[i]
 	if r then return r end
@@ -357,9 +357,9 @@ local function PlayerRow(i)
 		local it = self.it
 		if not it then return end
 		if UI.Shift() then
-			ns.SafeCall("raids: inspect", UI.Inspect, { name = it.who, guild = it.guild, class = it.class, level = it.level })
-		else
 			ns.SafeCall("raids: whisper", UI.Whisper, it.who)
+		else
+			ns.SafeCall("raids: inspect", UI.Inspect, { name = it.who, guild = it.guild, class = it.class, level = it.level })
 		end
 	end)
 	UI.Tip(r, nil)

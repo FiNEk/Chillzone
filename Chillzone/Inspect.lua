@@ -41,19 +41,20 @@ function Inspect.Mine()
 	end
 	local _, class = UnitClass("player")
 	local ilvl = ns.Groups.MyIlvl()
-	-- Раса и пол — для модели у зрителя.
-	local race, sex
-	if type(UnitRace) == "function" then
-		local ok, _, _, id = pcall(UnitRace, "player")
-		race = ok and tonumber(id) or nil
+	-- Облик тела (раса и пол, без лица и причёски) и скрытые шлем и плащ — для модели у зрителя.
+	local display
+	if C_PlayerInfo and type(C_PlayerInfo.GetNativeDisplayID) == "function" then
+		local ok, id = pcall(C_PlayerInfo.GetNativeDisplayID)
+		display = ok and type(id) == "number" and id > 0 and id or nil
 	end
-	if type(UnitSex) == "function" then
-		local ok, v = pcall(UnitSex, "player")
-		sex = ok and tonumber(v) or nil
+	local function Hidden(fn)
+		if type(fn) ~= "function" then return nil end
+		local ok, on = pcall(fn)
+		return ok and not on or nil
 	end
 	return {
-		class = class, level = UnitLevel("player") or 0, ilvl = ilvl > 0 and ilvl or nil, items = items, race = race,
-		sex = (sex == 2 or sex == 3) and sex or nil,
+		class = class, level = UnitLevel("player") or 0, ilvl = ilvl > 0 and ilvl or nil, items = items,
+		display = display, hideHelm = Hidden(ShowingHelm), hideCloak = Hidden(ShowingCloak),
 	}
 end
 

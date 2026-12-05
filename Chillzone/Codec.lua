@@ -76,12 +76,13 @@
 --         Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
 -- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
 --         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
---         EL~class~level~ilvl~slot:item,...[~race~sex]
+--         EL~class~level~ilvl~slot:item,...[~display~hide]
 --                                     ответ: класс и уровень ответившего, средний уровень надетых
 --                                     предметов (0 — неизвестен) и надетое по ячейкам игры 1-19 по
 --                                     возрастанию: номер ячейки и номер предмета, без чар и суффиксов;
---                                     race — номер расы игры (UnitRace), sex — 2 мужской, 3 женский
---                                     (UnitSex): по ним зритель рисует модель. Нет их — модели нет.
+--                                     display — номер облика тела (C_PlayerInfo.GetNativeDisplayID): по
+--                                     нему зритель рисует модель, нет его — модели нет; hide — H, если
+--                                     шлем скрыт, C — плащ (ShowingHelm, ShowingCloak).
 --                                     Поля после предметов не мешают: их добавят следующие версии.
 -- Мастера: W1~C~st~guild~class~level~profs~note · W1~X~st~guild (карточка снята)   (после 0.14.2)
 --           st     серверное время последней правки карточки, десятичное
@@ -843,8 +844,10 @@ function Codec.DecodeGearQuery(s)
 	return type(s) == "string" and s:match("^EQ~([%w_-]+)$") or nil
 end
 
--- g: { class, level, ilvl, items = { [ячейка] = номер предмета }, race, sex }. Пустые и неверные
--- ячейки не пишутся. Все 19 ячеек с семизначными номерами, раса и пол — 227 байт.
+Codec.GEAR_DISPLAY_MAX = 9999999 -- номер облика тела: до семи цифр
+
+-- g: { class, level, ilvl, items = { [ячейка] = номер предмета }, display, hideHelm, hideCloak }. Пустые
+-- и неверные ячейки не пишутся. Все 19 ячеек с семизначными номерами и облик — 233 байта.
 function Codec.EncodeGear(g)
 	local items = {}
 	for slot = 1, Codec.GEAR_SLOTS do
@@ -853,16 +856,17 @@ function Codec.EncodeGear(g)
 			items[#items + 1] = slot .. ":" .. item
 		end
 	end
-	local race, sex = tonumber(g.race), tonumber(g.sex)
+	local display = tonumber(g.display)
 	local tail = ""
-	if race and race >= 1 and race <= 99 and race == floor(race) and (sex == 2 or sex == 3) then
-		tail = ("~%d~%d"):format(race, sex)
+	if display and display >= 1 and display <= Codec.GEAR_DISPLAY_MAX and display == floor(display) then
+		tail = ("~%d~%s%s"):format(display, g.hideHelm and "H" or "", g.hideCloak and "C" or "")
 	end
 	return ("EL~%s~%d~%d~%s"):format(classCode(g.class), bounded(g.level, 0, 255), ilvlOf(g.ilvl), concat(items, ",")) .. tail
 end
 
--- { class, level, ilvl, items = { [ячейка] = номер }, race, sex } или nil; ilvl, race и sex нет, если
--- они неизвестны. Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают весь ответ.
+-- { class, level, ilvl, items = { [ячейка] = номер }, display, hideHelm, hideCloak } или nil; ilvl и
+-- display нет, если они неизвестны. Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают
+-- весь ответ.
 function Codec.DecodeGear(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
 	local class, level, ilvl, body, after = s:match("^EL~(%u?%u?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)()")
@@ -875,11 +879,13 @@ function Codec.DecodeGear(s)
 		items[slot] = item
 	end
 	ilvl = tonumber(ilvl)
-	local race, sex = s:match("^~(%d%d?)~([23])", after)
-	race = tonumber(race)
+	local display, hide = s:match("^~(%d%d?%d?%d?%d?%d?%d?)~([HC]*)", after)
+	display = tonumber(display)
+	if not display or display < 1 then display, hide = nil, "" end
 	return {
 		class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items,
-		race = race and race > 0 and race or nil, sex = race and race > 0 and tonumber(sex) or nil,
+		display = display, hideHelm = hide:find("H", 1, true) and true or nil,
+		hideCloak = hide:find("C", 1, true) and true or nil,
 	}
 end
 

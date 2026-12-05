@@ -752,11 +752,9 @@ local function GroupTip(e, own)
 		end
 		if e.note ~= "" then tt:AddLine(e.note, 0.8, 0.8, 0.8, true) end
 		tt:AddLine(L.GROUPS_TIP_KIND:format(L["GROUPS_KIND_" .. e.kind]), 0.6, 0.6, 0.6)
-		if not own then
-			tt:AddLine(L.GROUPS_TIP_AGE:format(Views.Ago(ns.ServerTime() - e.raised)), 0.6, 0.6, 0.6)
-			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
-		end
+		if not own then tt:AddLine(L.GROUPS_TIP_AGE:format(Views.Ago(ns.ServerTime() - e.raised)), 0.6, 0.6, 0.6) end
 		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+		if not own then tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76) end
 	end
 end
 
@@ -919,8 +917,12 @@ local function RaidTip(e, own)
 			local why = L["RAIDS_TIP_" .. mine.state:upper()]
 			if why then tt:AddLine(why, 0.8, 0.8, 0.8, true) end
 		end
-		tt:AddLine(own and L.RAIDS_TIP_OPEN or L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
-		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+		if own then
+			tt:AddLine(L.RAIDS_TIP_OPEN, 0.5, 0.83, 0.76)
+		else
+			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+		end
 	end
 end
 
@@ -1006,8 +1008,8 @@ function Views.RaidViewRows(id)
 			if (m.ilvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_ILVL:format(m.ilvl), 0.8, 0.8, 0.8) end
 			if m.roles then tt:AddLine(L.GROUPS_TIP_ROLES:format(ns.Groups.RoleText(m.roles)), 1, 0.82, 0, true) end
 			if m.as then tt:AddLine(L.RAIDS_TIP_AS:format(ns.Groups.RoleText({ [m.as] = 1 })), 0.25, 1, 0.25, true) end
-			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 		end
 	end
 	local function Player(s, kind)
@@ -1136,8 +1138,8 @@ function Views.GroupApplicants()
 				tt:AddLine(L.GROUPS_TIP_ROLES:format(ns.Groups.RoleText(a.roles)), 1, 0.82, 0, true)
 				if a.note and a.note ~= "" then tt:AddLine(a.note, 0.8, 0.8, 0.8, true) end
 				tt:AddLine(L.GROUPS_TIP_CLAIM, 0.6, 0.6, 0.6, true)
-				tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 				tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+				tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 			end,
 		}
 	end

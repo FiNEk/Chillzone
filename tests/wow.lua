@@ -598,6 +598,51 @@ local function NewFrame(c, name)
 	return setmetatable(f, { __index = function(_, k) return methods[k] or NOOP end })
 end
 
+-- Сцена модели (InspectPane): актёр запоминает облик, надетое (worn = { [предмет] = рука или true })
+-- и поворот, сцена — камеру. c.modelStuck — модель не загружается, c.badDisplay = { [облик] = true } —
+-- игра облик не принимает, c.tryLater = { [предмет] = сколько раз игра его ещё «не прочла» }.
+local function ModelScene(c, scene)
+	scene.camera = {}
+	function scene.SetSize(self, w, h) self.width, self.height = w, h end
+	function scene.GetWidth(self) return rawget(self, "width") end
+	function scene.GetHeight(self) return rawget(self, "height") end
+	function scene.SetCameraPosition(self, x, y, z) self.camera.x, self.camera.y, self.camera.z = x, y, z end
+	function scene.SetCameraFieldOfView(self, fov) self.camera.fov = fov end
+	function scene.CreateActor()
+		local actor = { worn = {}, undressed = 0 }
+		function actor.SetModelByCreatureDisplayID(a, id, own)
+			a.display, a.unit, a.own, a.worn = id, nil, own, {}
+			return not (c.badDisplay and c.badDisplay[id])
+		end
+		function actor.SetModelByUnit(a, unit)
+			a.unit, a.display, a.worn = unit, nil, {}
+			return true
+		end
+		function actor.ClearModel(a) a.display, a.unit, a.worn = nil, nil, {} end
+		function actor.IsLoaded() return not c.modelStuck end
+		function actor.Undress(a)
+			a.worn = {}
+			a.undressed = a.undressed + 1
+		end
+		function actor.TryOn(a, link, hand)
+			local id = tonumber(tostring(link):match("^item:(%d+)$"))
+			local later = c.tryLater and c.tryLater[id]
+			if later and later > 0 then
+				c.tryLater[id] = later - 1
+				return 3
+			end
+			a.worn[id] = hand or true
+			return 0
+		end
+		function actor.GetActiveBoundingBox() return -0.3, -0.5, 0, 0.3, 0.5, 2 end
+		function actor.GetScale() return 1 end
+		function actor.SetYaw(a, yaw) a.yaw = yaw end
+		function actor.Show(a) a.shown = true end
+		return actor
+	end
+	return scene
+end
+
 -- Линии навыков профессий. В списке C_SkillInfo они стоят в разделе «Профессии» и дважды: под
 -- номером профессии и под номером её линии (на Forever: Кулинария 185 и 2939), здесь — номер + 10000.
 local PROFESSION_LINES = {
@@ -671,8 +716,9 @@ local function Env(c)
 			return h
 		end,
 	}
-	env.CreateFrame = function(_, name, _, template)
+	env.CreateFrame = function(kind, name, _, template)
 		local frame = NewFrame(c, name)
+		if kind == "ModelScene" and not c.noModelScene then return ModelScene(c, frame) end
 		if template == "ChatConfigCheckboxWithSwatchTemplate" then
 			frame.CheckButton = NewFrame(c)
 			frame.CheckButton.Text = NewFrame(c)
@@ -712,9 +758,10 @@ local function Env(c)
 		return CLASS_LOCAL[c.class], c.class
 	end
 	env.UnitLevel = function() return c.level end
-	-- Раса и пол: c.race — номер расы игры (по умолчанию 1, человек), c.sex — 2 или 3.
-	env.UnitRace = function() return "Человек", "Human", c.race or 1 end
-	env.UnitSex = function() return c.sex or 2 end
+	-- Облик тела: c.display (по умолчанию 49, человек); c.hideHelm и c.hideCloak — скрытые шлем и плащ.
+	env.C_PlayerInfo = { GetNativeDisplayID = function() return c.display or 49 end }
+	env.ShowingHelm = function() return not c.hideHelm end
+	env.ShowingCloak = function() return not c.hideCloak end
 	-- Средний уровень предметов: по лучшим с сумками, надетых и для PvP; тест задаёт c.ilvl.
 	env.GetAverageItemLevel = function() return c.ilvl or 0, c.ilvl or 0, c.ilvl or 0 end
 	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
@@ -1174,9 +1221,10 @@ function World:Client(opts)
 	local c = setmetatable({
 		world = self, first = opts.first, surname = opts.surname, realm = opts.realm or "CAMWOWUS2Realm7PvE",
 		faction = opts.faction or "Alliance", guild = opts.guild, rank = opts.rank or 3, class = opts.class or "MAGE",
-		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, race = opts.race, sex = opts.sex, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
+		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, display = opts.display, hideHelm = opts.hideHelm, hideCloak = opts.hideCloak, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
 		chatFilterAPI = opts.chatFilterAPI, noTradeSkill = opts.noTradeSkill, interface = opts.interface,
 		skills = opts.skills, spells = opts.spells, noSpells = opts.noSpells, hideRealm = opts.hideRealm,
+		noModelScene = opts.noModelScene,
 		handlers = {}, filters = {}, printed = {}, joined = {}, joinedById = {},
 		named = {}, hooks = {}, bindings = {},
 	}, Client)
@@ -1330,9 +1378,9 @@ end
 function World:Reload(old)
 	old:Logout(true)
 	local c = self:Client({ first = old.first, surname = old.surname, realm = old.realm, faction = old.faction,
-		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, race = old.race, sex = old.sex,
+		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, display = old.display, hideHelm = old.hideHelm, hideCloak = old.hideCloak,
 		db = old.ns.db, reload = true,
-		hideRealm = old.hideRealm })
+		hideRealm = old.hideRealm, noModelScene = old.noModelScene })
 	c.joined, c.joinedById, c.nextChan = old.joined, old.joinedById, old.nextChan
 	c.channelDeaf, c.channelRefused = old.channelDeaf, old.channelRefused
 	c.channelDisabled, c.channelNotAllowed = old.channelDisabled, old.channelNotAllowed -- /reload не помогает

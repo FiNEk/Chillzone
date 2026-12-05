@@ -1,8 +1,14 @@
 -- Chillzone: осмотр снаряжения — кукла, как в окне персонажа: ячейки слева и справа, оружие
 -- внизу, посередине модель и средний уровень предметов, под оружием — ссылка на армори для
--- копирования. Чужого персонажа игра рисует только рядом с ним, поэтому модель — раса и пол из
--- ответа (EL) с присланными предметами, без лица и причёски игрока; поворачивается мышью. Клиент
--- без DressUpModel или ответ без расы — модели нет, посередине только уровень предметов.
+-- копирования.
+--
+-- Модель рисует сцена (ModelScene), как окно персонажа Forever: у DressUpModel там нет смены расы.
+-- Чужого персонажа игра рисует только рядом с ним, поэтому модель — облик тела из ответа (EL, номер
+-- облика C_PlayerInfo.GetNativeDisplayID отвечающего: раса и пол, без лица и причёски) в присланных
+-- предметах, свой — сам персонаж. Предметы надеваются, когда модель загрузилась; что игра ещё не
+-- прочла, надевается повторно. Камера своя: по высоте модели, чтобы любая раса стояла целиком.
+-- Поворот — мышью. Клиент без сцены или ответ без облика — модели нет; не нарисовалась — строка в
+-- журнале.
 -- Встаёт на место правой панели вкладки «Группы» (GroupsPane), как список занятий игры.
 -- Данные — Inspect.lua, строки — Views.Inspect*.
 local ADDON, ns = ...
@@ -17,7 +23,22 @@ ns.InspectPane = Pane
 
 local ICON, STEP, TOP, WEAPON_GAP = 30, 33, 44, 8
 local TURN = 0.02 -- радиан поворота модели на пиксель движения мыши
+local LIGHTS = 595 -- сцена окна персонажа игры: модель освещена, как там
+local FOV = 0.6 -- поле зрения камеры по вертикали, радиан
+local ROOM = 1.12 -- запас вокруг модели в кадре
+local TALL = 2.1 -- рост модели, пока игра его не назвала
+local LOAD_WAIT = 5 -- столько ждём загрузки модели
+local WEAR_GAP, WEAR_TRIES = 0.5, 10 -- повтор предметов, которых игра ещё не прочла
+-- Видные на модели ячейки: голова, плечи, рубашка, грудь, пояс, ноги, ступни, запястья, кисти, спина,
+-- гербовая накидка; оружие — каждое в свою руку. Шея, кольца, аксессуары и дальний бой не видны.
+local WORN = {
+	[1] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true, [8] = true, [9] = true, [10] = true,
+	[15] = true, [16] = "MAINHANDSLOT", [17] = "SECONDARYHANDSLOT", [19] = true,
+}
+local TRY = Enum and Enum.ItemTryOnReason or {}
+local TRY_OK, TRY_LATER = TRY.Success or 0, TRY.DataPending or 3
 local frame, changed
+local model -- { scene, actor, sig, failed, told, at, fitted, dress, facing, dragX, busy }
 local slots = {} -- [ячейка] = кнопка
 local shown = {} -- [ячейка] = номер предмета на кукле
 local target -- { name, key, guild, class, level }: кого осматриваем
@@ -113,37 +134,137 @@ local function ShowStart(box)
 	if box.SetCursorPosition then box:SetCursorPosition(0) end
 end
 
--- Модель посередине куклы или nil: клиент её не умеет. Тянуть мышью — поворот.
-local function BuildModel(width, height)
-	local ok, m = pcall(CreateFrame, "DressUpModel", nil, frame)
-	if not ok or type(m) ~= "table" or not m.SetUnit or not m.Undress or not m.TryOn then return nil end
-	m:SetSize(width, height)
-	m:SetPoint("TOP", 0, -TOP)
-	m:EnableMouse(true)
-	m.facing = 0
-	local turn = ns.Perf.Wrap("inspect model", function(self)
-		local x = GetCursorPosition()
-		self.facing = (self.facing + (x - (self.dragX or x)) * TURN) % (2 * math.pi)
-		self.dragX = x
-		pcall(self.SetFacing, self, self.facing)
-	end)
-	local function Stop(self)
-		self.dragX = nil
-		self:SetScript("OnUpdate", nil)
+-- Метод объекта через pcall: его результаты или nil, если метода нет или он упал.
+local function Call(obj, method, ...)
+	local fn = obj and obj[method]
+	if type(fn) ~= "function" then return nil end
+	local r = { pcall(fn, obj, ...) }
+	if not r[1] then return nil end
+	return unpack(r, 2)
+end
+
+-- Камера по модели: смотрит ей в лицо с такого расстояния, чтобы она вся помещалась в кадр с запасом
+-- и по высоте, и по ширине. Рост, пока игра его не назвала, — человеческий.
+local function Fit()
+	local scene = model.scene
+	local w, h = scene:GetWidth() or 0, scene:GetHeight() or 0
+	if w <= 0 or h <= 0 then return false end
+	local x1, y1, z1, x2, y2, z2 = Call(model.actor, "GetActiveBoundingBox")
+	local scale = tonumber(Call(model.actor, "GetScale")) or 1
+	local low, tall, wide = 0, TALL, TALL / 2
+	if type(z1) == "number" and type(z2) == "number" and type(x1) == "number" and type(x2) == "number"
+		and type(y1) == "number" and type(y2) == "number" then
+		local t, d = (z2 - z1) * scale, math.max(x2 - x1, y2 - y1) * scale
+		if t >= 0.5 and t <= 15 and d >= 0 and d <= 30 then low, tall, wide = z1 * scale, t, d end
 	end
-	m:SetScript("OnMouseDown", function(self, button)
+	local t = math.tan(FOV / 2)
+	local dist = math.max(tall * ROOM / (2 * t), wide * ROOM * h / (2 * t * w))
+	Call(scene, "SetCameraFieldOfView", FOV)
+	Call(scene, "SetCameraNearClip", 0.05)
+	Call(scene, "SetCameraFarClip", dist * 3 + 10)
+	Call(scene, "SetCameraOrientationByYawPitchRoll", math.pi, 0, 0)
+	Call(scene, "SetCameraPosition", dist, 0, low + tall / 2)
+	return true
+end
+
+-- Модель не нарисовалась: убрать её и сказать в журнале один раз на игрока и снаряжение.
+local function Fail(why)
+	model.failed = true
+	if model.told ~= model.sig then
+		model.told = model.sig
+		ns.Log("осмотр: модель %s не нарисована: %s", target and target.name or "?", why)
+	end
+	model.scene:Hide()
+end
+
+-- Надеть присланное, когда модель загрузилась; что игра ещё не прочла — снова через WEAR_GAP.
+local function Wear(now)
+	local d, actor = model.dress, model.actor
+	if now < d.next then return end
+	if not d.undressed then
+		d.undressed = true
+		Call(actor, "Undress")
+	end
+	local again = {}
+	for _, e in ipairs(d.list) do
+		local ok, reason = pcall(actor.TryOn, actor, "item:" .. e.item, e.hand)
+		if ok and (reason == nil or reason == TRY_LATER) then
+			again[#again + 1] = e
+		elseif ok and reason == TRY_OK then
+			d.worn = d.worn + 1
+		end
+	end
+	d.tries = d.tries + 1
+	if #again > 0 and d.tries < WEAR_TRIES then
+		d.list, d.next = again, now + WEAR_GAP
+	else
+		model.dress = nil
+	end
+end
+
+-- Кадр сцены: поворот мышью, загрузка, камера и предметы. Работы нет — кадр не нужен.
+local function Step(scene)
+	local m = model
+	if m.dragX then
+		local x = GetCursorPosition()
+		m.facing = (m.facing + (x - m.dragX) * TURN) % (2 * math.pi)
+		m.dragX = x
+		Call(m.actor, "SetYaw", m.facing)
+	end
+	if m.busy then
+		local now = GetTime()
+		if not Call(m.actor, "IsLoaded") then
+			if now - m.at > LOAD_WAIT then
+				m.busy = false
+				Fail("игра не загрузила модель")
+			end
+		else
+			if not m.fitted then m.fitted = Fit() end
+			if m.dress then Wear(now) end
+			m.busy = not m.fitted or m.dress ~= nil
+		end
+	end
+	if not m.dragX and not m.busy then scene:SetScript("OnUpdate", nil) end
+end
+local step = ns.Perf.Wrap("inspect model", Step)
+
+local function Wake()
+	model.scene:SetScript("OnUpdate", step)
+end
+
+-- Сцена посередине куклы с актёром или nil: клиент их не умеет. Свет — как в окне персонажа.
+local function BuildModel(width, height)
+	local ok, scene = pcall(CreateFrame, "ModelScene", nil, frame)
+	if not ok or type(scene) ~= "table" or type(scene.CreateActor) ~= "function" then return nil end
+	local made, actor = pcall(scene.CreateActor, scene)
+	if not made or type(actor) ~= "table" then return nil end
+	scene:SetSize(width, height)
+	scene:SetPoint("TOP", 0, -(TOP + 26))
+	Call(scene, "SetLightVisible", true)
+	Call(scene, "SetLightType", Enum and Enum.ModelLightType and Enum.ModelLightType.Directional or 1)
+	Call(scene, "SetLightDirection", -0.6, 0.4, -0.7)
+	Call(scene, "SetLightAmbientColor", 0.7, 0.7, 0.7)
+	Call(scene, "SetLightDiffuseColor", 0.8, 0.8, 0.8)
+	if C_ModelInfo and type(C_ModelInfo.AddActiveModelScene) == "function" then
+		pcall(C_ModelInfo.AddActiveModelScene, scene, LIGHTS)
+	end
+	model = { scene = scene, actor = actor, facing = 0 }
+	scene:EnableMouse(true)
+	scene:SetScript("OnMouseDown", function(_, button)
 		if button ~= "LeftButton" then return end
-		self.dragX = GetCursorPosition()
-		self:SetScript("OnUpdate", turn)
+		model.dragX = GetCursorPosition()
+		Wake()
 	end)
-	m:SetScript("OnMouseUp", Stop)
-	m:SetScript("OnHide", function(self)
-		Stop(self)
-		self.sig = nil -- скрытой модели игра не держит: при показе одеть заново
+	scene:SetScript("OnMouseUp", function() model.dragX = nil end)
+	scene:SetScript("OnHide", function(self)
+		model.dragX, model.busy = nil, false
+		self:SetScript("OnUpdate", nil)
+		-- Скрытую модель при показе одеть заново; ту, что не нарисовалась, — только с новым снаряжением.
+		if not model.failed then model.sig = nil end
 	end)
-	TextTip(m, L.INSPECT_MODEL, L.INSPECT_MODEL_TIP)
-	m:Hide()
-	return m
+	TextTip(scene, L.INSPECT_MODEL, L.INSPECT_MODEL_TIP)
+	scene:Hide()
+	return scene
 end
 
 -- Окно на месте панели parent шириной width. onChange — окно открылось или закрылось: вкладке
@@ -186,11 +307,12 @@ function Pane.Build(parent, width, onChange)
 
 	-- Середина между столбцами ячеек: модель, сверху уровень предметов, снизу — что с ответом.
 	local mid = width - 2 * (ICON + 8)
-	frame.model = BuildModel(mid, bottom - TOP - 4)
+	model = nil
+	local scene = BuildModel(mid, bottom - TOP - 44)
 	frame.ilvl = CreateFrame("Frame", nil, frame)
 	frame.ilvl:SetSize(mid, 24)
 	frame.ilvl:SetPoint("TOP", 0, -(TOP + 2))
-	frame.ilvl:SetFrameLevel((frame.model and frame.model:GetFrameLevel() or 1) + 2)
+	frame.ilvl:SetFrameLevel((scene and scene:GetFrameLevel() or 1) + 2)
 	frame.ilvl:EnableMouse(true)
 	frame.ilvl.text = FS(frame.ilvl, "GameFontNormalLarge", "CENTER")
 	frame.ilvl.text:SetAllPoints()
@@ -249,7 +371,7 @@ function Pane.Build(parent, width, onChange)
 	frame.box = box
 
 	Pane.frames.frame, Pane.frames.slots, Pane.frames.box, Pane.frames.items = frame, slots, box, shown
-	Pane.frames.model = frame.model
+	Pane.frames.model, Pane.frames.actor = scene, model and model.actor
 	frame:Hide()
 	return frame
 end
@@ -259,43 +381,59 @@ function Pane.Target()
 	return target
 end
 
--- Одеть модель: своя — сам персонаж, чужая — раса и пол из ответа и присланные предметы. Одевается
+-- Ячейки, видные на модели, в порядке ячеек; скрытые игроком шлем и плащ не надеваются.
+local function Visible(gear)
+	local list = {}
+	for slot = 1, Codec.GEAR_SLOTS do
+		local hand, item = WORN[slot], gear.items[slot]
+		if hand and item and not (slot == 1 and gear.hideHelm) and not (slot == 15 and gear.hideCloak) then
+			list[#list + 1] = { item = item, hand = type(hand) == "string" and hand or nil }
+		end
+	end
+	return list
+end
+
+-- Одеть модель: своя — сам персонаж, чужая — облик из ответа и присланные предметы. Одевается
 -- заново, только когда сменились игрок или его снаряжение: иначе модель сбрасывала бы поворот.
--- false — модели нет (клиент не умеет или раса неизвестна).
+-- false — модели нет (клиент не умеет, облик неизвестен или модель не нарисовалась).
 local function Dress(st)
-	local m = frame.model
+	local m = model
 	if not m then return false end
 	local gear = st.gear
 	local own = st.state == "self"
-	if not gear or (not own and (not gear.race or not m.SetCustomRace)) then
-		m.sig = nil
-		m:Hide()
+	if not gear or (not own and not gear.display) then
+		m.sig, m.failed = nil, nil
+		m.scene:Hide()
 		return false
 	end
 	if not frame:IsVisible() then return true end
 	local sig = target.key .. "|" .. Codec.EncodeGear(gear)
-	if m.sig == sig and m:IsShown() then return true end
-	m:Show()
-	local ok = pcall(m.SetUnit, m, "player")
-	if ok and not own then
-		-- Пол в модели: 0 — мужской, 1 — женский; в ответе — как у UnitSex.
-		ok = pcall(m.SetCustomRace, m, gear.race, gear.sex == 3 and 1 or 0)
-		if ok then
-			pcall(m.Undress, m)
-			for slot = 1, Codec.GEAR_SLOTS do
-				local item = gear.items[slot]
-				if item then pcall(m.TryOn, m, "item:" .. item) end
-			end
-		end
+	if m.sig == sig then return not m.failed end
+	m.sig, m.failed = sig, nil
+	local actor = m.actor
+	Call(actor, "ClearModel")
+	local ok, drawn
+	if own then
+		-- Свой персонаж — с лицом и причёской, в надетом; оружие в руках, облик без превращений.
+		ok, drawn = pcall(actor.SetModelByUnit, actor, "player", false, true, false, true)
+	else
+		-- Без черт своего персонажа: чужая раса с его причёской может уронить игру.
+		ok, drawn = pcall(actor.SetModelByCreatureDisplayID, actor, gear.display, false)
 	end
-	if not ok then
-		m.sig = nil
-		m:Hide()
+	if not ok or drawn == false then
+		Fail(ok and ("игра не приняла облик " .. (own and "своего персонажа" or tostring(gear.display))) or tostring(drawn))
 		return false
 	end
-	m.sig = sig
+	Call(actor, "SetPosition", 0, 0, 0)
+	Call(actor, "SetPitch", 0)
+	Call(actor, "SetRoll", 0)
 	m.facing = 0
-	pcall(m.SetFacing, m, 0)
+	Call(actor, "SetYaw", 0)
+	Call(actor, "Show")
+	m.at, m.fitted, m.busy = GetTime(), false, true
+	m.dress = not own and { list = Visible(gear), tries = 0, worn = 0, next = 0 } or nil
+	m.scene:Show()
+	Wake()
 	return true
 end
 

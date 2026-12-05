@@ -571,7 +571,11 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.eq(row.detail:GetText(), "1/10")
 	local tip = Tip(c.V, row)
 	T.ok(tip:find("с зельями огня", 1, true))
+	T.ok(tip:find(L.GROUPS_TIP_INSPECT, 1, true))
 	T.ok(tip:find(L.GROUPS_TIP_WHISPER, 1, true))
+	row:Click()
+	T.eq(c.V.ns.InspectPane.Target().name, "Карл Великий", "щелчок по чужому рейду — снаряжение автора")
+	c.V.ns.InspectPane.frames.frame.close:Click()
 	-- «Подхожу» скрывает рейд, куда не пускает уровень; «Рейды» оставляет только рейды.
 	local fv = c.V.ns.GroupsPane.frames
 	fv.only[2]:Click()
@@ -839,6 +843,18 @@ T.test("raids signup: мест нет, отклонить, закрыть зап
 	T.ok(vera.decline:IsShown())
 	T.ok(vera.ban:IsShown())
 	T.ok(Tip(c.K, vera.accept.d):find(L.RAIDS_ACCEPT_AS:format(L.GROUPS_ROLE_D_CAP), 1, true))
+	-- Щелчок по строке — снаряжение поверх рейда, Shift+щелчок — шёпот.
+	local tip = Tip(c.K, vera)
+	T.ok(tip:find(L.GROUPS_TIP_INSPECT, 1, true) and tip:find(L.GROUPS_TIP_WHISPER, 1, true))
+	vera:Click()
+	T.eq(c.K.ns.InspectPane.Target().name, "Вера Верная", "щелчок — осмотр")
+	c.K.ns.InspectPane.frames.frame.close:Click()
+	T.ok(rp.view:IsShown(), "закрыли куклу — снова рейд")
+	c.K.shift = true
+	vera:Click()
+	c.K.shift = false
+	T.no(c.K.ns.InspectPane.Target())
+	T.eq(c.K.tells[#c.K.tells], "Вера Верная", "Shift+щелчок — шёпот")
 	vera.accept.d:Click()
 	T.eq(R.Size(id), 2)
 	T.eq(rp.headers[2].text:GetText(), L.RAIDS_ROSTER_HEADER:format(2, 2))

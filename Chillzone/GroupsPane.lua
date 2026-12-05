@@ -9,8 +9,9 @@
 -- Штатные выпадающие списки и popup игры не используются (taint): подсказка названий — свой
 -- список, поля ввода — свои EditBox. Приглашение в группу вызывается только из щелчка.
 --
--- Осмотр снаряжения (InspectPane) встаёт на место правой панели: Shift+щелчок по строке доски или
--- заявки, значок в строке заявки, щелчок по своему уровню предметов. Закрылся — панель прежняя.
+-- Осмотр снаряжения (InspectPane) встаёт на место правой панели: щелчок по строке доски или заявки,
+-- значок в строке заявки, щелчок по своему уровню предметов; Shift+щелчок по строке — шёпот.
+-- Закрылся — панель прежняя.
 -- Так же встаёт расписание рейдов (RaidsPane): форма рейда и свой рейд — кнопкой «Запланировать
 -- рейд» или «Мой рейд» и щелчком по своему рейду на доске. Осмотр — поверх рейда.
 --
@@ -299,10 +300,10 @@ local function Row(i)
 	r:SetScript("OnClick", function(self)
 		local it = self.it
 		if not it then return end
-		if Shift() then
-			ns.SafeCall("groups: inspect", Inspect, it.e)
-		elseif it.raid and it.own then
+		if it.raid and it.own then
 			ns.SafeCall("groups: my raid", ns.RaidsPane.Open, it.e.id)
+		elseif not Shift() then
+			ns.SafeCall("groups: inspect", Inspect, it.e)
 		elseif not it.own then
 			ns.SafeCall("groups: whisper", Whisper, it.e.name)
 		end
@@ -789,7 +790,7 @@ local function ApplicantRow(i)
 		if fs.SetWordWrap then fs:SetWordWrap(false) end
 	end
 	r:SetScript("OnClick", function(self)
-		if Shift() and self.a then
+		if self.a and not Shift() then
 			ns.SafeCall("groups: inspect", Inspect, self.a)
 		elseif self.who then
 			ns.SafeCall("groups: whisper", Whisper, self.who)
