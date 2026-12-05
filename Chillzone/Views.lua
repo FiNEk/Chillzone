@@ -754,6 +754,7 @@ local function GroupTip(e, own)
 			tt:AddLine(L.GROUPS_TIP_AGE:format(Views.Ago(ns.ServerTime() - e.raised)), 0.6, 0.6, 0.6)
 			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 		end
+		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 	end
 end
 
@@ -869,7 +870,7 @@ function Views.GroupApplicants()
 		local section = (state == "new" or state == "signed") and state or "called"
 		local into = by[section]
 		into[#into + 1] = {
-			key = a.key, who = a.name, name = Views.Name(a.name, a.class), state = state, section = section,
+			key = a.key, who = a.name, a = a, name = Views.Name(a.name, a.class), state = state, section = section,
 			sub = (roles ~= "" and (roles .. " ") or "") .. GREY .. who .. "|r",
 			tip = function(tt)
 				tt:AddLine(Views.Name(a.name, a.class))
@@ -882,6 +883,7 @@ function Views.GroupApplicants()
 				if a.note and a.note ~= "" then tt:AddLine(a.note, 0.8, 0.8, 0.8, true) end
 				tt:AddLine(L.GROUPS_TIP_CLAIM, 0.6, 0.6, 0.6, true)
 				tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+				tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 			end,
 		}
 	end
@@ -891,6 +893,31 @@ function Views.GroupApplicants()
 		for _, it in ipairs(by[section]) do out[#out + 1] = it end
 	end
 	return out, counts
+end
+
+-- Осмотр снаряжения (InspectPane): строка под именем — гильдия, уровень и класс.
+function Views.InspectInfo(guild, level, class)
+	local parts = {}
+	if guild and guild ~= "" then parts[#parts + 1] = Codec.Plain(guild) end
+	if level and level > 0 then parts[#parts + 1] = L.TIP_LEVEL:format(level) end
+	if class and L.CLASS[class] then parts[#parts + 1] = L.CLASS[class] end
+	return table.concat(parts, ", ")
+end
+
+-- Что сказать под уровнем предметов: состояние просьбы (Inspect.Get).
+function Views.InspectStatus(st)
+	local state = st.state
+	if state == "self" then return L.INSPECT_SELF end
+	if state == "wait" then return L.INSPECT_WAIT end
+	if state == "ok" then return L.INSPECT_GOT:format(Views.Ago(ns.Now() - (st.at or ns.Now()))) end
+	local why
+	if state == "nocert" then
+		why = ns.Security.NotReadyReason()
+	elseif state then
+		why = rawget(L, "INSPECT_" .. state:upper()) or L.INSPECT_SILENT
+	end
+	if why and st.gear and st.at then why = why .. " " .. L.INSPECT_OLD:format(Views.Ago(ns.Now() - st.at)) end
+	return why or ""
 end
 
 -- «Кого ещё ищем» одной строкой: значок и число каждой роли, нули тоже — как было в счётчиках.

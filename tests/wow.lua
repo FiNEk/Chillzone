@@ -710,6 +710,9 @@ local function Env(c)
 	env.UnitLevel = function() return c.level end
 	-- Средний уровень предметов: по лучшим с сумками, надетых и для PvP; тест задаёт c.ilvl.
 	env.GetAverageItemLevel = function() return c.ilvl or 0, c.ilvl or 0, c.ilvl or 0 end
+	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
+	env.GetInventoryItemID = function(unit, slot) return unit == "player" and c.gear and c.gear[slot] or nil end
+	env.GetCurrentRegion = function() return c.region or 3 end
 	env.issecretvalue = function() return false end
 	-- Ключ сообщения игры по его типу; тест задаёт свой c.gameMessages.
 	env.GetGameMessageInfo = function(kind) return c.gameMessages and c.gameMessages[kind] end
@@ -1146,7 +1149,7 @@ function World:Client(opts)
 	local c = setmetatable({
 		world = self, first = opts.first, surname = opts.surname, realm = opts.realm or "CAMWOWUS2Realm7PvE",
 		faction = opts.faction or "Alliance", guild = opts.guild, rank = opts.rank or 3, class = opts.class or "MAGE",
-		level = opts.level or 60, ilvl = opts.ilvl, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
+		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
 		chatFilterAPI = opts.chatFilterAPI, noTradeSkill = opts.noTradeSkill, interface = opts.interface,
 		skills = opts.skills, spells = opts.spells, noSpells = opts.noSpells, hideRealm = opts.hideRealm,
 		handlers = {}, filters = {}, printed = {}, joined = {}, joinedById = {},
@@ -1302,7 +1305,7 @@ end
 function World:Reload(old)
 	old:Logout(true)
 	local c = self:Client({ first = old.first, surname = old.surname, realm = old.realm, faction = old.faction,
-		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, db = old.ns.db, reload = true,
+		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, db = old.ns.db, reload = true,
 		hideRealm = old.hideRealm })
 	c.joined, c.joinedById, c.nextChan = old.joined, old.joinedById, old.nextChan
 	c.channelDeaf, c.channelRefused = old.channelDeaf, old.channelRefused

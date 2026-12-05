@@ -51,6 +51,13 @@
 --         GA~id~fp~guild~class~level~t.h.d~note[~ilvl] (заявка; ilvl — средний уровень надетых
 --         предметов, после 0.20.1, прежние версии его не читают) · GW~id (отзыв) · GR~id~A|I|D
 --         (ответ: записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
+-- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
+--         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
+--         EL~class~level~ilvl~slot:item,...
+--                                     ответ: класс и уровень ответившего, средний уровень надетых
+--                                     предметов (0 — неизвестен) и надетое по ячейкам игры 1-19 по
+--                                     возрастанию: номер ячейки и номер предмета, без чар и суффиксов.
+--                                     Поля после предметов не мешают: их добавят следующие версии.
 -- Мастера: W1~C~st~guild~class~level~profs~note · W1~X~st~guild (карточка снята)   (после 0.14.2)
 --           st     серверное время последней правки карточки, десятичное
 --           profs  id:skill:max:n:hash[:show[:specs]][,...] — не больше CRAFT_PROFS профессий:
@@ -793,6 +800,52 @@ function Codec.DecodeGroupReply(s)
 	local id = groupId(rawId)
 	if not id then return nil end
 	return id, answer
+end
+
+---------------------------------------------------------------------------
+-- Осмотр снаряжения (Inspect.lua): просьба EQ и ответ EL. Только номера предметов: ссылка
+-- предмета на Forever приходит без кодов, чар и суффиксов у игры не узнать.
+---------------------------------------------------------------------------
+Codec.GEAR_SLOTS = 19 -- ячейки снаряжения игры: 1 — голова, ..., 18 — дальний бой, 19 — гербовая накидка
+Codec.GEAR_ITEM_MAX = 9999999
+
+function Codec.EncodeGearQuery(fp)
+	return "EQ~" .. fp
+end
+
+-- fp или nil.
+function Codec.DecodeGearQuery(s)
+	return type(s) == "string" and s:match("^EQ~([%w_-]+)$") or nil
+end
+
+-- g: { class, level, ilvl, items = { [ячейка] = номер предмета } }. Пустые и неверные ячейки не
+-- пишутся. Все 19 ячеек с семизначными номерами — 222 байта.
+function Codec.EncodeGear(g)
+	local items = {}
+	for slot = 1, Codec.GEAR_SLOTS do
+		local item = g.items and tonumber(g.items[slot])
+		if item and item >= 1 and item <= Codec.GEAR_ITEM_MAX and item == floor(item) then
+			items[#items + 1] = slot .. ":" .. item
+		end
+	end
+	return ("EL~%s~%d~%d~%s"):format(classCode(g.class), bounded(g.level, 0, 255), ilvlOf(g.ilvl), concat(items, ","))
+end
+
+-- { class, level, ilvl, items = { [ячейка] = номер } } или nil; ilvl нет, если он неизвестен.
+-- Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают весь ответ.
+function Codec.DecodeGear(s)
+	if type(s) ~= "string" or #s > 255 then return nil end
+	local class, level, ilvl, body = s:match("^EL~(%u?%u?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)")
+	if not class then return nil end
+	local items = {}
+	for entry in body:gmatch("[^,]+") do
+		local slot, item = entry:match("^(%d%d?):(%d%d?%d?%d?%d?%d?%d?)$")
+		slot, item = tonumber(slot), tonumber(item)
+		if not slot or slot < 1 or slot > Codec.GEAR_SLOTS or items[slot] or item < 1 then return nil end
+		items[slot] = item
+	end
+	ilvl = tonumber(ilvl)
+	return { class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items }
 end
 
 ---------------------------------------------------------------------------

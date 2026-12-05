@@ -9,6 +9,9 @@
 -- Штатные выпадающие списки и popup игры не используются (taint): подсказка названий — свой
 -- список, поля ввода — свои EditBox. Приглашение в группу вызывается только из щелчка.
 --
+-- Осмотр снаряжения (InspectPane) встаёт на место правой панели: Shift+щелчок по строке доски или
+-- заявки, значок в строке заявки, щелчок по своему уровню предметов. Закрылся — панель прежняя.
+--
 -- Заявки к своей группе разложены по разделам (Views.GroupApplicants): новые, записанные,
 -- приглашённые. «Записать» занимает место без приглашения; «Позвать» и «Позвать всех» в заголовке
 -- записанных приглашают в группу игры; крестик отказывает или вычёркивает. «Кого ещё ищем» на
@@ -40,7 +43,7 @@ local listW, sideX = LIST_W, SIDE_X -- доска и правая панель �
 local function TextW() return listW - 6 - ACTION_W - INFO_W - 16 end
 
 local pane, list, listChild, empty, side, divider
-local idle, form, own, picker
+local idle, form, own, picker, inspect
 local rows, filters, applicantRows, sectionRows, pickerRows = {}, {}, {}, {}, {}
 local onlyChips, kindsRight = {}, 0 -- фильтры «Моя роль» и «По уровню»; где кончаются виды мест
 local filter -- вид мест или nil — все
@@ -214,6 +217,15 @@ local function Say(why, arg)
 	ns.Print("%s", Views.GroupWhy(why, arg))
 end
 
+-- Осмотр снаряжения игрока из строки: e — { name, guild, class, level }.
+local function Inspect(e)
+	ns.InspectPane.Open(e.name, { guild = e.guild, class = e.class, level = e.level })
+end
+
+local function Shift()
+	return IsShiftKeyDown ~= nil and IsShiftKeyDown() and true or false
+end
+
 ---------------------------------------------------------------------------
 -- Доска
 ---------------------------------------------------------------------------
@@ -268,7 +280,12 @@ local function Row(i)
 	end
 	r:SetScript("OnClick", function(self)
 		local it = self.it
-		if it and not it.own then ns.SafeCall("groups: whisper", Whisper, it.e.name) end
+		if not it then return end
+		if Shift() then
+			ns.SafeCall("groups: inspect", Inspect, it.e)
+		elseif not it.own then
+			ns.SafeCall("groups: whisper", Whisper, it.e.name)
+		end
 	end)
 	Tip(r, nil)
 	rows[i] = r
@@ -423,13 +440,23 @@ local function BuildIdle()
 	idle:SetAllPoints(side)
 	Label(idle, 0, 4, L.GROUPS_MY_ROLES, "GameFontNormal")
 	-- Мой уровень предметов: его увидят в заявках и в объявлении.
-	idle.ilvl = CreateFrame("Frame", nil, idle)
+	-- Щелчок — своё снаряжение на кукле.
+	idle.ilvl = CreateFrame("Button", nil, idle)
 	idle.ilvl:SetSize(140, 16)
 	idle.ilvl:SetPoint("TOPRIGHT", 0, -6)
-	idle.ilvl:EnableMouse(true)
 	idle.ilvl.text = FS(idle.ilvl, "GameFontHighlightSmall", "RIGHT")
 	idle.ilvl.text:SetAllPoints()
-	TextTip(idle.ilvl, L.GROUPS_ILVL_TITLE, L.GROUPS_MY_ILVL_TIP)
+	idle.ilvl:SetScript("OnClick", function()
+		ns.SafeCall("groups: my gear", function()
+			local _, class = UnitClass("player")
+			Inspect({ name = ns.Util.Display(ns.me), guild = ns.MyGuild(), class = class, level = UnitLevel("player") })
+		end)
+	end)
+	Tip(idle.ilvl, function(tt)
+		tt:AddLine(L.GROUPS_ILVL_TITLE, 1, 0.82, 0)
+		tt:AddLine(L.GROUPS_MY_ILVL_TIP, 1, 1, 1, true)
+		tt:AddLine(L.GROUPS_MY_GEAR, 0.5, 0.83, 0.76)
+	end)
 	idle.roles = RoleChips(idle)
 	PlaceRow(idle, idle.roles, 0, 26, 6)
 	local group = Button(idle, L.GROUPS_NEW_GROUP, SIDE_W, "new group", function() OpenForm("G") end)
@@ -715,17 +742,34 @@ local function ApplicantRow(i)
 	r.mark = FS(r, "GameFontDisableSmall", "RIGHT")
 	r.mark:SetPoint("RIGHT", -6, 0)
 	r.mark:SetText(L.GROUPS_INVITED_MARK)
+	-- Осмотр — значок левее кнопок: он есть в каждой строке.
+	r.inspect = CreateFrame("Button", nil, r)
+	r.inspect:SetSize(20, 20)
+	r.inspect:SetPoint("RIGHT", -96, 0)
+	local glass = r.inspect:CreateTexture(nil, "ARTWORK")
+	glass:SetAllPoints()
+	glass:SetTexture("Interface\\Icons\\INV_Misc_Spyglass_03")
+	glass:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	local glassHl = r.inspect:CreateTexture(nil, "HIGHLIGHT")
+	glassHl:SetAllPoints()
+	glassHl:SetColorTexture(1, 1, 1, 0.2)
+	r.inspect:SetScript("OnClick", function() if r.a then ns.SafeCall("groups: inspect", Inspect, r.a) end end)
+	TextTip(r.inspect, L.GROUPS_INSPECT, L.GROUPS_INSPECT_TIP)
 	r.name = FS(r, "GameFontHighlight")
 	r.name:SetPoint("TOPLEFT", 5, -4)
-	r.name:SetWidth(SIDE_W - 26 - 100)
+	r.name:SetWidth(SIDE_W - 26 - 124)
 	r.sub = FS(r, "GameFontHighlightSmall")
 	r.sub:SetPoint("BOTTOMLEFT", 5, 5)
-	r.sub:SetWidth(SIDE_W - 26 - 100)
+	r.sub:SetWidth(SIDE_W - 26 - 124)
 	for _, fs in ipairs({ r.name, r.sub }) do
 		if fs.SetWordWrap then fs:SetWordWrap(false) end
 	end
 	r:SetScript("OnClick", function(self)
-		if self.who then ns.SafeCall("groups: whisper", Whisper, self.who) end
+		if Shift() and self.a then
+			ns.SafeCall("groups: inspect", Inspect, self.a)
+		elseif self.who then
+			ns.SafeCall("groups: whisper", Whisper, self.who)
+		end
 	end)
 	Tip(r, nil)
 	applicantRows[i] = r
@@ -811,7 +855,7 @@ local function BuildOwn()
 end
 
 local function RenderApplicant(r, it)
-	r.key, r.who, r.tip, r.state = it.key, it.who, it.tip, it.state
+	r.key, r.who, r.a, r.tip, r.state = it.key, it.who, it.a, it.tip, it.state
 	r.name:SetText(it.name)
 	r.sub:SetText(it.sub)
 	r.fresh:SetShown(it.state == "new")
@@ -889,6 +933,14 @@ end
 -- Вкладка
 ---------------------------------------------------------------------------
 local function RenderSide()
+	-- Осмотр закрывает собой панель, а форма, список занятий и черновик под ним остаются.
+	if ns.InspectPane.Target() then
+		for _, f in ipairs({ idle, form, picker, own }) do f:Hide() end
+		inspect:Show()
+		ns.InspectPane.Render()
+		return
+	end
+	inspect:Hide()
 	local mine = Groups.Mine()
 	local state = editing and "form" or (mine and "own" or "idle")
 	if state ~= "form" and picking then ClosePicker() end
@@ -922,10 +974,11 @@ function Pane.Build(parent)
 	BuildForm()
 	BuildOwn()
 	BuildPicker()
+	inspect = ns.InspectPane.Build(side, SIDE_W, function() Pane.Render() end)
 	Pane.frames.pane, Pane.frames.rows, Pane.frames.filters, Pane.frames.only = pane, rows, filters, onlyChips
 	Pane.frames.idle, Pane.frames.form, Pane.frames.own, Pane.frames.picker = idle, form, own, picker
 	Pane.frames.applicants, Pane.frames.sections, Pane.frames.pickerRows = applicantRows, sectionRows, pickerRows
-	Pane.frames.list, Pane.frames.side = list, side
+	Pane.frames.list, Pane.frames.side, Pane.frames.inspect = list, side, inspect
 	pane:Hide()
 	return pane
 end
@@ -971,6 +1024,7 @@ end
 function Pane.Hide()
 	if not pane or not pane:IsShown() then return end
 	CloseForm()
+	ns.InspectPane.Close(true)
 	pane:Hide()
 end
 
