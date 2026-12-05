@@ -22,6 +22,15 @@
 -- Прошлый состав: на каждом убитом боссе рейда клиент запоминает, кто с ним в рейде (только
 -- у себя, по сети имена не идут). У своего рейда автор видит прошлый состав этого подземелья и
 -- зовёт тех, кто в игре, одной кнопкой. Приглашение — только из щелчка.
+--
+-- Запись заранее: игрок записывается в рейд шёпотом автору (GB, как заявка GA в группу), автор
+-- записывает сразу и отвечает GD (A — записан, F — мест нет; вычеркнутому — D). Записавшихся
+-- автор хранит в своём рейде (ns.char.raids.mine.signups) до конца рейда, их число уходит в G2.
+-- Автора нет в игре — запись ждёт у игрока (ns.char.raids.signed) и уходит, когда автор повторит
+-- рейд по GUILD или через реле; так же ждёт выписка GC. Шёпот автору, которого нет в игре, сервер
+-- отправляет, а затем отвечает «нет в игре» (WHISPER_UNAVAILABLE): ушедшая запись снова ждёт, а
+-- выписка снимается у себя только через RAIDS_SIGN_LOST без такого ответа. Позвать записанных —
+-- одной кнопкой.
 local ADDON, ns = ...
 
 local U = ns.Util
@@ -45,6 +54,9 @@ local lastServe, lastServeMine = -1e9, -1e9
 local saves = {} -- мои сохранения в рейдах: { name, id, instance, progress, total, reset }
 local told = {} -- [ключ автора] = true: в журнал уже написано, что его рейд не принят без права
 local guildKey -- гильдия, при которой собрано расписание
+local heard = {} -- [ключ игрока] = когда автор слышал его запись: повтор чаще RAIDS_SIGN_GAP / 2 не слушаю
+local lastSign, signing = {}, {} -- [ключ автора]: когда уходила моя запись; запись в очереди отправки
+local SendSignup -- отдать автору ждущую запись (ниже, в «Запись заранее»)
 
 Raids.stats = { heard = 0, stale = 0, rights = 0, served = 0 }
 
@@ -211,7 +223,12 @@ function Raids.Receive(msg, _, dist, ctx)
 	local via = dist == "GUILD" and "своя гильдия" or dist == "RELAY" and "реле" or "сохранённый"
 	if r.mode == "X" then
 		store.closed[key] = { at = at, seq = seq }
-		if Drop(key) then
+		local s = saved and saved.signed[key]
+		if s and s.id == r.id then
+			saved.signed[key] = nil
+			if s.state == "signed" or s.state == "sent" then ns.Print(L.RAIDS_CANCELLED, s.title) end
+		end
+		if Drop(key) or s then
 			ns.Log("рейды: %s <%s> отменил рейд (%s)", name, r.guild, via)
 			Changed()
 		end
@@ -240,6 +257,17 @@ function Raids.Receive(msg, _, dist, ctx)
 	end
 	r.key, r.name, r.at, r.seq, r.wire, r.cert = key, name, at, seq, ctx.wire, c.raw
 	store.list[key] = r
+	-- Автор только что подписал рейд, значит он в игре: отдать ему ждущую запись или выписку. Через
+	-- реле его собственных сообщений не слышно, поэтому прежний ответ сервера «нет в игре» снимается.
+	local s = saved and saved.signed[key]
+	if s and s.id ~= r.id then
+		saved.signed[key] = nil -- у автора другой рейд: прежняя запись к нему не относится
+	elseif s and dist ~= "STORE" and ns.ServerTime() - at <= C.RAIDS_SIGN_FRESH
+		and (s.state == "queued" or (s.state == "leaving" and not s.goneAt)
+		or (s.state == "sent" and ns.ServerTime() - (s.sentAt or 0) >= C.RAIDS_SIGN_RETRY)) then
+		ns.Comm.Reachable(name)
+		ns.After(1 + 2 * math.random(), "raids signup", function() SendSignup(key) end)
+	end
 	Changed()
 end
 ns.Comm.On("G2", Raids.Receive)
@@ -255,7 +283,6 @@ ns.Comm.On("GS", function(msg, sender, dist)
 	end, true, true)
 end)
 
--- Рейды других, которые ещё не прошли: гильдия в объединении, автор не в игноре. По началу.
 -- Пускают ли меня в рейд e: первое — мой уровень ниже нужного, второе — уровень предметов ниже нужного.
 function Raids.Fits(e)
 	local level = UnitLevel("player") or 0
@@ -268,6 +295,8 @@ end
 -- fit — пускают уровень персонажа и предметов и я не сохранён в другом рейде того же подземелья.
 function Raids.Shown(e, only)
 	if not only then return true end
+	-- Рейд, куда я записан или записываюсь, виден всегда.
+	if Raids.MySignup(e) then return true end
 	if only.role and not ns.Groups.RoomForMe(e, ns.Groups.MyRoles()) then return false end
 	if only.fit then
 		local short, low = Raids.Fits(e)
@@ -276,7 +305,8 @@ function Raids.Shown(e, only)
 	return true
 end
 
--- Расписание по времени сбора, без своего рейда. only — фильтры доски (Raids.Shown), nil — все.
+-- Рейды других, которые ещё не прошли: гильдия в объединении, автор не в игноре. По времени сбора,
+-- без своего рейда. only — фильтры доски (Raids.Shown), nil — все.
 function Raids.List(only)
 	local out, now = {}, ns.ServerTime()
 	for key, e in pairs(store and store.list or {}) do
@@ -322,9 +352,10 @@ function Raids.Mine()
 	return saved and saved.mine
 end
 
--- Сколько записано вместе с автором. Запись заранее — следующим этапом.
+-- Сколько записано вместе с автором.
 function Raids.Size()
-	return 1
+	local mine = saved and saved.mine
+	return 1 + (mine and #mine.signups or 0)
 end
 
 local function Seal(msg, prio, done)
@@ -402,6 +433,7 @@ function Raids.Plan(spec)
 		roles = { t = Bounded(roles.t, 0, Codec.GROUP_CAP), h = Bounded(roles.h, 0, Codec.GROUP_CAP), d = Bounded(roles.d, 0, Codec.GROUP_CAP) },
 		min = Bounded(spec.min, 0, 255), minIlvl = Bounded(spec.minIlvl, 0, Codec.GROUP_ILVL),
 		note = Codec.GroupText(spec.note, Codec.GROUP_NOTE), lock = old and old.lock or nil,
+		signups = old and old.signups or {}, struck = old and old.struck or {},
 	}
 	if not old then lastPlan = ns.Now() end
 	RefreshLock()
@@ -497,8 +529,7 @@ end
 -- «Позвать в сети»: пригласить из прошлого состава всех, кто не в группе и не вышел из игры по
 -- ростеру. Без рейда — сколько поместится в группу из пяти. Только из щелчка игрока. Возвращает
 -- число приглашённых.
-function Raids.CallRoster()
-	local list = Raids.PastRoster()
+local function Invite(list)
 	if #list == 0 then return 0 end
 	if not ns.Groups.Leading() then
 		ns.Print(L.GROUPS_CALL_NOT_LEADER)
@@ -522,6 +553,257 @@ function Raids.CallRoster()
 	if left > 0 then ns.Print(L.RAIDS_CALL_RAID, left) end
 	return n
 end
+
+function Raids.CallRoster()
+	return Invite(Raids.PastRoster())
+end
+
+---------------------------------------------------------------------------
+-- Запись заранее: у автора
+---------------------------------------------------------------------------
+local function Signup(key)
+	local mine = saved and saved.mine
+	for i, s in ipairs(mine and mine.signups or {}) do
+		if s.key == key then return s, i end
+	end
+end
+
+local function Reply(name, id, answer)
+	ns.Comm.Send("WHISPER", Codec.EncodeRaidReply(id, answer), { target = name, key = "gd:" .. tostring(U.Key(name)) })
+end
+
+-- Записавшиеся в мой рейд по времени записи: { key, name, guild, class, level, roles, note, ilvl, at,
+-- presence, party }; presence — "online" или "offline" по ростеру своей гильдии, nil — неизвестно,
+-- party — уже в моей группе.
+function Raids.Signups()
+	local mine, out = saved and saved.mine, {}
+	if not mine then return out end
+	local members, fresh, own = ns.Groups.MemberKeys(), ns.Roster.Fresh(), U.GuildKey(ns.MyGuild())
+	for _, s in ipairs(mine.signups) do
+		local presence
+		if fresh and U.GuildKey(s.guild or "") == own and ns.Roster.byKey[s.key] ~= nil then
+			presence = ns.Roster.online[s.key] and "online" or "offline"
+		end
+		out[#out + 1] = {
+			key = s.key, name = s.name, guild = s.guild, class = s.class, level = s.level, roles = s.roles, note = s.note,
+			ilvl = s.ilvl, at = s.at, presence = presence, party = members[s.key] and true or nil,
+		}
+	end
+	table.sort(out, function(a, b)
+		if a.at ~= b.at then return a.at < b.at end
+		return a.key < b.key
+	end)
+	return out
+end
+
+-- «Позвать всех» у записавшихся: как «Позвать в сети», только из записи.
+function Raids.CallSignups()
+	return Invite(Raids.Signups())
+end
+
+-- Вычеркнуть записавшегося: место свободно, ему уходит ответ D, снова в этот рейд он не запишется.
+function Raids.Strike(key)
+	local mine = saved and saved.mine
+	local s, i = Signup(key)
+	if not i then return false end
+	table.remove(mine.signups, i)
+	mine.struck[key] = true
+	Reply(s.name, mine.id, "D")
+	dirty = true
+	ns.Log("рейды: %s вычеркнут из своего рейда", s.name)
+	Changed()
+	return true
+end
+
+ns.Comm.On("GB", function(msg, sender, dist)
+	local mine = saved and saved.mine
+	if dist ~= "WHISPER" or not mine or not ns.IsMember() then return end
+	local a = Codec.DecodeRaidSignup(msg)
+	local key = U.Key(sender)
+	if not a or not key or key == ns.myKey or a.id ~= mine.id or ns.store.ignore[key] then return end
+	local now = ns.Now()
+	if heard[key] and now - heard[key] < C.RAIDS_SIGN_GAP / 2 then return end
+	heard[key] = now -- до проверки сертификата: иначе поток выдуманных отпечатков вызовет поток KQ
+	local id = mine.id
+	ns.Security.Resolve(a.fp, sender, sender, function(certificate)
+		local m = saved.mine
+		if not m or m.id ~= id or not U.IsMemberGuild(certificate.guild) then return end
+		if m.struck[key] then
+			Reply(sender, id, "D")
+			return
+		end
+		local s = Signup(key)
+		if not s then
+			if Raids.Size() >= m.cap then
+				Reply(sender, id, "F")
+				return
+			end
+			s = { key = key, at = ns.ServerTime() }
+			m.signups[#m.signups + 1] = s
+			dirty = true
+			ns.Print(L.RAIDS_SIGNUP, m.title, U.Display(certificate.name), ns.Groups.RoleText(a.roles))
+		end
+		-- Гильдия — из сертификата, остальное — слова записавшегося. Повтор записи (после /reload,
+		-- без ответа) — снова ответ A.
+		s.name, s.guild = U.Display(certificate.name), certificate.guild
+		s.class, s.level, s.roles, s.note, s.ilvl = a.class, a.level, a.roles, a.note, a.ilvl
+		Reply(sender, id, "A")
+		Changed()
+	end)
+end)
+
+ns.Comm.On("GC", function(msg, sender, dist)
+	local mine = saved and saved.mine
+	if dist ~= "WHISPER" or not mine then return end
+	local id, key = Codec.DecodeRaidLeave(msg), U.Key(sender)
+	if id ~= mine.id or not key then return end
+	local s, i = Signup(key)
+	if not i then return end
+	table.remove(mine.signups, i)
+	dirty = true
+	ns.Print(L.RAIDS_LEFT, s.name, mine.title)
+	Changed()
+end)
+
+---------------------------------------------------------------------------
+-- Запись заранее: у записавшегося
+---------------------------------------------------------------------------
+-- Моя запись в рейд e или nil. state: queued — ждёт автора (его нет в игре или шёпот не ушёл),
+-- sent — ушла, ответа нет, signed — записан, declined — вычеркнут, full — мест не было. Выписка,
+-- о которой автор ещё не знает (leaving), записью не считается.
+function Raids.MySignup(e)
+	local s = saved and e and saved.signed[e.key]
+	if s and s.id == e.id and s.state ~= "leaving" then return s end
+end
+
+local function OpenSignups()
+	local n = 0
+	for _, s in pairs(saved.signed) do
+		if s.state ~= "declined" and s.state ~= "full" and s.state ~= "leaving" then n = n + 1 end
+	end
+	return n
+end
+
+-- Автор не в игре по ростеру своей гильдии: шептать ему незачем. О чужой гильдии не знаем.
+local function AuthorAway(e)
+	return U.GuildKey(e.guild) == U.GuildKey(ns.MyGuild()) and ns.Roster.Fresh() and ns.Roster.online[e.key] == false
+end
+
+-- Отдать автору ждущую запись или выписку. Не ушло — ждёт его следующего повтора рейда.
+function SendSignup(key)
+	local s, e = saved and saved.signed[key], store and store.list[key]
+	local cert, guild = ns.Security.MyCertificate(), ns.MyGuild()
+	if not s or not e or e.id ~= s.id or not cert or not guild or ns.Comm.InLockdown() then return false end
+	local now = ns.Now()
+	if signing[key] or (lastSign[key] and now - lastSign[key] < C.RAIDS_SIGN_GAP) then return false end
+	local leaving = s.state == "leaving"
+	local wire
+	if leaving then
+		wire = Codec.EncodeRaidLeave(s.id)
+	else
+		local _, class = UnitClass("player")
+		wire = Codec.EncodeRaidSignup(s.id, cert.fp, guild, class, UnitLevel("player") or 0, s.roles, "", ns.Groups.MyIlvl())
+		ns.Security.Introduce(e.name) -- автору не придётся спрашивать сертификат отдельно
+	end
+	signing[key], lastSign[key] = true, now
+	local ok = ns.Comm.Send("WHISPER", wire, {
+		target = e.name, prio = not leaving, key = (leaving and "gc:" or "gb:") .. key,
+		done = function(sent, why)
+			signing[key] = nil
+			if not saved or saved.signed[key] ~= s then return end
+			if not sent then
+				ns.Log("рейды: %s к %s ждёт автора: %s", leaving and "выписка" or "запись", e.name, tostring(why))
+			elseif leaving then
+				s.goneAt = ns.ServerTime() -- снимется в Tick, если сервер не скажет, что автора нет
+			else
+				if s.state == "queued" then s.state = "sent" end
+				s.sentAt = ns.ServerTime()
+			end
+			Changed()
+		end,
+	})
+	if not ok then signing[key] = nil end
+	return ok
+end
+
+-- Записаться в рейд автора key. Роли — из «Моих ролей». Причины отказа: gone, nocert, already,
+-- declined, noroom, roles, level, ilvl, many.
+function Raids.SignUp(key)
+	local e = store and store.list[key]
+	if not e or ns.ServerTime() >= e.start + C.RAIDS_AFTER then return false, "gone" end
+	if not ns.IsMember() or not ns.Security.MyCertificate() or not ns.MyGuild() then return false, "nocert" end
+	local s = saved.signed[key]
+	if s and s.id == e.id and s.state == "declined" then return false, "declined" end
+	if s and s.id == e.id and s.state ~= "leaving" and s.state ~= "full" then return false, "already" end
+	if e.size >= e.cap then return false, "noroom" end
+	local my = ns.Groups.MyRoles()
+	local roles = { t = my.t or 0, h = my.h or 0, d = my.d or 0 }
+	if roles.t + roles.h + roles.d == 0 then return false, "roles" end
+	local short, low = Raids.Fits(e)
+	if short then return false, "level" end
+	if low then return false, "ilvl" end
+	if not (s and s.id == e.id) and OpenSignups() >= C.RAIDS_SIGN_OPEN then return false, "many" end
+	saved.signed[key] = {
+		id = e.id, state = "queued", at = ns.ServerTime(), roles = roles, name = e.name, title = e.title, start = e.start,
+	}
+	lastSign[key] = nil
+	if not AuthorAway(e) then SendSignup(key) end
+	ns.Log("рейды: запись в рейд %s «%s»", e.name, e.title)
+	Changed()
+	return true
+end
+
+-- Выписаться. Автору, который знает о записи, уходит GC; нет его в игре — уйдёт с его повтором.
+function Raids.Leave(key)
+	local s = saved and saved.signed[key]
+	if not s or s.state == "leaving" then return false end
+	if s.state == "queued" or s.state == "declined" or s.state == "full" then
+		saved.signed[key] = nil
+	else
+		s.state = "leaving"
+		lastSign[key] = nil
+		local e = store.list[key]
+		if e and e.id == s.id and not AuthorAway(e) then SendSignup(key) end
+	end
+	Changed()
+	return true
+end
+
+-- Ответ автора принимается только от него и только на ту же запись.
+ns.Comm.On("GD", function(msg, sender, dist)
+	if dist ~= "WHISPER" or not saved then return end
+	local id, answer = Codec.DecodeRaidReply(msg)
+	local key = U.Key(sender)
+	local s = key and saved.signed[key]
+	if not id or not s or s.id ~= id or s.state == "leaving" then return end
+	local was = s.state
+	if answer == "A" then
+		s.state = "signed"
+		if was ~= "signed" then ns.Print(L.RAIDS_SIGNED, U.Display(sender), s.title) end
+	elseif answer == "D" then
+		s.state = "declined"
+		if was ~= "declined" then ns.Print(L.RAIDS_STRUCK, U.Display(sender), s.title) end
+	else
+		s.state = "full"
+		if was ~= "full" then ns.Print(L.RAIDS_FULL, s.title) end
+	end
+	Changed()
+end)
+
+-- Сервер ответил, что автора нет в игре: только что ушедшая запись до него не дошла и снова ждёт
+-- его повтора рейда; выписка тоже.
+ns.On("WHISPER_UNAVAILABLE", function(key)
+	local s = saved and saved.signed[key]
+	if not s then return end
+	local now = ns.ServerTime()
+	if s.state == "sent" and now - (s.sentAt or 0) <= C.RAIDS_SIGN_LOST then
+		s.state, s.sentAt = "queued", nil
+		ns.Log("рейды: автор рейда «%s» не в игре, запись ждёт его", s.title or "")
+		Changed()
+	elseif s.state == "leaving" and s.goneAt and now - s.goneAt <= C.RAIDS_SIGN_LOST then
+		s.goneAt = nil
+	end
+end)
 
 ---------------------------------------------------------------------------
 -- Ответ на запрос объявлений (GQ, Groups.lua)
@@ -583,6 +865,14 @@ local function Tick()
 	for k, r in pairs(saved.rosters) do
 		if now - (r.at or 0) > C.RAIDS_ROSTER_KEEP then saved.rosters[k] = nil end
 	end
+	for key, s in pairs(saved.signed) do
+		local e = store.list[key]
+		if now >= (s.start or 0) + C.RAIDS_AFTER or (e and e.id ~= s.id)
+			or (s.state == "leaving" and s.goneAt and now - s.goneAt > C.RAIDS_SIGN_LOST) then
+			saved.signed[key] = nil
+			changed = true
+		end
+	end
 	if changed then Changed() end
 end
 
@@ -593,6 +883,21 @@ local function Restore()
 	local m = saved.mine
 	if type(m) ~= "table" or type(m.id) ~= "number" or type(m.start) ~= "number" or type(m.title) ~= "string" then
 		saved.mine = nil
+	else
+		m.signups = type(m.signups) == "table" and m.signups or {}
+		m.struck = type(m.struck) == "table" and m.struck or {}
+		for i = #m.signups, 1, -1 do
+			local s = m.signups[i]
+			if type(s) ~= "table" or type(s.key) ~= "string" or type(s.name) ~= "string" or type(s.roles) ~= "table" then
+				table.remove(m.signups, i)
+			end
+		end
+	end
+	saved.signed = type(saved.signed) == "table" and saved.signed or {}
+	for key, s in pairs(saved.signed) do
+		if type(s) ~= "table" or type(s.id) ~= "number" or type(s.state) ~= "string" or type(s.roles) ~= "table" then
+			saved.signed[key] = nil
+		end
 	end
 	ns.store.raids = type(ns.store.raids) == "table" and ns.store.raids or {}
 	store = ns.store.raids
@@ -629,6 +934,7 @@ ns.On("GUILD_CHANGED", function()
 	if before == nil or not store then return end
 	wipe(store.list)
 	wipe(store.closed)
+	wipe(saved.signed)
 	if saved.mine then saved.mine, myWire, dirty = nil, nil, false end
 	Changed()
 end)

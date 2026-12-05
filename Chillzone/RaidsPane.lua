@@ -1,7 +1,9 @@
 -- Chillzone: расписание рейдов на вкладке «Группы» (логика — Raids.lua). Панель встаёт на место
 -- правой панели «Групп», как осмотр снаряжения: форма нового рейда или правки и свой рейд — когда
--- сбор, сохранение, прошлый состав и «Позвать в сети». Открывают её кнопка «Запланировать рейд»
--- или «Мой рейд» справа на «Группах» и щелчок по своему рейду на доске.
+-- сбор, сохранение, записавшиеся («Позвать всех», крестик вычёркивает) и прошлый состав
+-- («Позвать в сети»). Открывают её кнопка «Запланировать рейд» или «Мой рейд» справа на «Группах»
+-- и щелчок по своему рейду на доске. Кнопки «Записаться» и «Выписаться» в строке рейда на доске
+-- ведёт Pane.Act.
 --
 -- Время сбора игрок задаёт по своим часам: день из двух недель вперёд и часы с минутами. В рейд
 -- уходит серверное время (time() от местной даты), каждый получатель показывает его по своим часам.
@@ -20,14 +22,15 @@ local UI = ns.GroupsPane.UI
 local Pane = { frames = {} }
 ns.RaidsPane = Pane
 
-local DAY_W, DAY_ROW, PAST_H = 44, 7, 18
+local DAY_W, DAY_ROW = 44, 7
+local HEADER_H, MEMBER_H, NONE_H, SECTION_GAP = 22, 18, 40, 8 -- списки «Моего рейда»
 local CONFIRM = 5 -- секунд на второе нажатие «Отменить рейд»
 
 local frame, form, view, onChange, sideW
 local state -- nil, "form" или "view"
 local draft -- что в форме не лежит в полях ввода: { edit, day, cap, roles }
 local confirmAt -- первое нажатие «Отменить рейд»
-local pastRows = {}
+local headerRows, memberRows, noneRows = {}, {}, {}
 
 ---------------------------------------------------------------------------
 -- Время
@@ -213,35 +216,74 @@ end
 ---------------------------------------------------------------------------
 -- Мой рейд
 ---------------------------------------------------------------------------
-local function PastRow(i)
-	local r = pastRows[i]
+-- Строка игрока: записавшийся или из прошлого состава. Щелчок — шёпот, Shift — снаряжение.
+local function MemberRow(i)
+	local r = memberRows[i]
 	if r then return r end
 	r = CreateFrame("Button", nil, view.child)
-	r:SetSize(sideW - 26, PAST_H)
+	r:SetSize(sideW - 26, MEMBER_H)
 	local hl = r:CreateTexture(nil, "HIGHLIGHT")
 	hl:SetAllPoints()
 	hl:SetColorTexture(1, 1, 1, 0.07)
+	r.strike = CreateFrame("Button", nil, r, "UIPanelCloseButton")
+	r.strike:SetSize(20, 20)
+	r.strike:SetPoint("RIGHT", 2, 0)
+	r.strike:SetScript("OnClick", function() if r.it then ns.SafeCall("raids: strike", Raids.Strike, r.it.key) end end)
+	UI.TextTip(r.strike, L.RAIDS_STRIKE, L.RAIDS_STRIKE_TIP)
 	r.name = UI.FS(r, "GameFontHighlightSmall")
 	r.name:SetPoint("LEFT", 4, 0)
-	r.name:SetWidth(sideW - 26 - 90)
-	r.state = UI.FS(r, "GameFontDisableSmall", "RIGHT")
-	r.state:SetPoint("RIGHT", -4, 0)
-	r.state:SetWidth(84)
-	for _, fs in ipairs({ r.name, r.state }) do
+	r.name:SetWidth(sideW - 26 - 128)
+	r.right = UI.FS(r, "GameFontDisableSmall", "RIGHT")
+	r.right:SetPoint("RIGHT", -20, 0)
+	r.right:SetWidth(104)
+	for _, fs in ipairs({ r.name, r.right }) do
 		if fs.SetWordWrap then fs:SetWordWrap(false) end
 	end
 	r:SetScript("OnClick", function(self)
-		local m = self.m
-		if not m then return end
+		local it = self.it
+		if not it then return end
 		if UI.Shift() then
-			ns.SafeCall("raids: inspect", UI.Inspect, { name = m.name, class = m.class })
+			ns.SafeCall("raids: inspect", UI.Inspect, { name = it.who, guild = it.guild, class = it.class, level = it.level })
 		else
-			ns.SafeCall("raids: whisper", UI.Whisper, m.name)
+			ns.SafeCall("raids: whisper", UI.Whisper, it.who)
 		end
 	end)
 	UI.Tip(r, nil)
-	pastRows[i] = r
+	memberRows[i] = r
 	return r
+end
+
+-- Заголовок раздела с кнопкой «Позвать»: у записавшихся — всех, у прошлого состава — кто в сети.
+local function HeaderRow(i)
+	local h = headerRows[i]
+	if h then return h end
+	h = CreateFrame("Frame", nil, view.child)
+	h:SetSize(sideW - 26, HEADER_H)
+	h:EnableMouse(true)
+	h.text = UI.FS(h, "GameFontNormal")
+	h.text:SetPoint("BOTTOMLEFT", 2, 3)
+	h.text:SetWidth(sideW - 26 - 126)
+	if h.text.SetWordWrap then h.text:SetWordWrap(false) end
+	h.call = UI.Button(h, "", 120, "raid call", function()
+		local n = h.it and (h.it.call == "signups" and Raids.CallSignups() or Raids.CallRoster()) or 0
+		if n > 0 then ns.Print(L.RAIDS_CALLED, n) end
+	end)
+	h.call:SetHeight(18)
+	h.call:SetPoint("BOTTOMRIGHT", 0, 2)
+	UI.Tip(h, nil)
+	UI.Tip(h.call, nil)
+	headerRows[i] = h
+	return h
+end
+
+-- Раздел пуст: что в нём будет.
+local function NoneRow(i)
+	local n = noneRows[i]
+	if n then return n end
+	n = UI.FS(view.child, "GameFontDisableSmall")
+	n:SetWidth(sideW - 30)
+	noneRows[i] = n
+	return n
 end
 
 local function BuildView()
@@ -255,31 +297,13 @@ local function BuildView()
 	view.save = UI.Label(view, 0, 74, nil, "GameFontDisableSmall")
 	view.note = UI.Label(view, 0, 90, nil, "GameFontDisableSmall")
 	if view.note.SetMaxLines then view.note:SetMaxLines(2) end
-
-	view.past = UI.Label(view, 0, 124, nil, "GameFontNormal")
-	view.past:SetWidth(sideW - 124)
-	if view.past.SetWordWrap then view.past:SetWordWrap(false) end
-	view.pastTip = CreateFrame("Frame", nil, view)
-	view.pastTip:SetAllPoints(view.past)
-	view.pastTip:EnableMouse(true)
-	UI.TextTip(view.pastTip, L.RAIDS_PAST:format(""), L.RAIDS_PAST_TIP)
-	view.call = UI.Button(view, L.RAIDS_CALL, 120, "raid call", function()
-		local n = Raids.CallRoster()
-		if n > 0 then ns.Print(L.RAIDS_CALLED, n) end
-	end)
-	view.call:SetHeight(20)
-	view.call:SetPoint("TOPRIGHT", 0, -120)
-	UI.TextTip(view.call, L.RAIDS_CALL, L.RAIDS_CALL_TIP)
+	-- Записавшиеся и прошлый состав — одним списком с прокруткой, разделами.
 	view.scroll = CreateFrame("ScrollFrame", nil, view, "UIPanelScrollFrameTemplate")
-	view.scroll:SetPoint("TOPLEFT", 0, -144)
+	view.scroll:SetPoint("TOPLEFT", 0, -114)
 	view.scroll:SetPoint("BOTTOMRIGHT", -24, 30)
 	view.child = CreateFrame("Frame", nil, view.scroll)
 	view.child:SetSize(sideW - 26, 10)
 	view.scroll:SetScrollChild(view.child)
-	view.none = UI.FS(view.child, "GameFontDisableSmall")
-	view.none:SetPoint("TOPLEFT", 2, -4)
-	view.none:SetWidth(sideW - 30)
-	view.none:SetText(L.RAIDS_PAST_NONE)
 
 	-- Три кнопки внизу во всю ширину панели, как у своего объявления.
 	view.edit = UI.Button(view, L.RAIDS_EDIT, 104, "raid edit", function()
@@ -318,39 +342,49 @@ local function RenderView(mine)
 	if not waiting then confirmAt = nil end
 	view.cancel:SetText(waiting and L.RAIDS_CANCEL_SURE or L.RAIDS_CANCEL)
 
-	local list, place = Raids.PastRoster()
-	view.past:SetText(L.RAIDS_PAST:format(place or mine.title) .. (#list > 0 and (" (" .. #list .. ")") or ""))
-	local any = false
-	for i, m in ipairs(list) do
-		local r = PastRow(i)
-		r.m = m
-		r.name:SetText(Views.Name(m.name, m.class))
-		local mark
-		if m.party then
-			mark = "|cff40ff40" .. L.RAIDS_PAST_PARTY .. "|r"
-		elseif m.presence == "online" then
-			mark = L.RAIDS_PAST_ONLINE
-		elseif m.presence == "offline" then
-			mark = "|cff999999" .. L.RAIDS_PAST_OFFLINE .. "|r"
+	local y, headers, members, nones = 0, 0, 0, 0
+	for _, it in ipairs(Views.RaidViewRows()) do
+		if it.header then
+			if headers > 0 then y = y + SECTION_GAP end
+			headers = headers + 1
+			local h = HeaderRow(headers)
+			h.it = it
+			h.text:SetText(it.header)
+			h.tip = it.tip and UI.TipText(it.header, it.tip) or nil
+			local signups = it.call == "signups"
+			h.call:SetShown(it.call ~= nil)
+			h.call:SetText(signups and L.RAIDS_CALL_SIGNUPS or L.RAIDS_CALL)
+			h.call.tip = UI.TipText(signups and L.RAIDS_CALL_SIGNUPS or L.RAIDS_CALL, signups and L.RAIDS_CALL_SIGNUPS_TIP or L.RAIDS_CALL_TIP)
+			h.call:SetEnabled(it.any == true)
+			h:ClearAllPoints()
+			h:SetPoint("TOPLEFT", view.child, "TOPLEFT", 0, -y)
+			h:Show()
+			y = y + HEADER_H + 2
+		elseif it.none then
+			nones = nones + 1
+			local n = NoneRow(nones)
+			n:SetText(it.none)
+			n:ClearAllPoints()
+			n:SetPoint("TOPLEFT", view.child, "TOPLEFT", 2, -y)
+			n:Show()
+			y = y + NONE_H
 		else
-			mark = ""
+			members = members + 1
+			local r = MemberRow(members)
+			r.it, r.tip = it, it.tip
+			r.name:SetText(it.name)
+			r.right:SetText(it.right or "")
+			r.strike:SetShown(it.strike == true)
+			r:ClearAllPoints()
+			r:SetPoint("TOPLEFT", view.child, "TOPLEFT", 0, -y)
+			r:Show()
+			y = y + MEMBER_H + 1
 		end
-		r.state:SetText(mark)
-		if not m.party and m.presence ~= "offline" then any = true end
-		r.tip = function(tt)
-			tt:AddLine(Views.Name(m.name, m.class))
-			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
-			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
-		end
-		r:ClearAllPoints()
-		r:SetPoint("TOPLEFT", view.child, "TOPLEFT", 0, -(i - 1) * (PAST_H + 1))
-		r:Show()
 	end
-	for i = #list + 1, #pastRows do pastRows[i]:Hide() end
-	view.child:SetHeight(math.max(#list * (PAST_H + 1), 10))
-	view.none:SetShown(#list == 0)
-	view.call:SetShown(#list > 0)
-	view.call:SetEnabled(any)
+	for i = headers + 1, #headerRows do headerRows[i]:Hide() end
+	for i = members + 1, #memberRows do memberRows[i]:Hide() end
+	for i = nones + 1, #noneRows do noneRows[i]:Hide() end
+	view.child:SetHeight(math.max(y, 10))
 end
 
 ---------------------------------------------------------------------------
@@ -364,7 +398,7 @@ function Pane.Build(parent, width, changed)
 	BuildForm()
 	BuildView()
 	frame:Hide()
-	Pane.frames = { frame = frame, form = form, view = view, past = pastRows }
+	Pane.frames = { frame = frame, form = form, view = view, headers = headerRows, members = memberRows, nones = noneRows }
 	return frame
 end
 
@@ -392,6 +426,16 @@ function Pane.Open()
 		return
 	end
 	onChange()
+end
+
+-- Кнопка в строке рейда на доске (Views: action "signup" или "leave").
+function Pane.Act(it)
+	if it.action == "signup" then
+		local ok, why, arg = Raids.SignUp(it.key)
+		if not ok then Say(why, arg) end
+	elseif it.action == "leave" then
+		Raids.Leave(it.key)
+	end
 end
 
 function Pane.Close(quiet)

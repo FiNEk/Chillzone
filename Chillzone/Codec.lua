@@ -69,6 +69,9 @@
 --         связной (роль в сертификате подписи).
 --         GS~<S1 с конвертом G2> по GUILD — сохранённый рейд в ответ на GQ: его отдаёт репортёр,
 --         пока автор не в игре. Подпись проверяется как у пакета автора.
+--         GB~id~fp~guild~class~level~t.h.d~note[~ilvl] (запись в рейд заранее, поля — как у GA) ·
+--         GC~id (выписаться) · GD~id~A|D|F (ответ автора: записан, вычеркнут, мест нет) — шёпотом
+--         напрямую, без реле. Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
 -- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
 --         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
 --         EL~class~level~ilvl~slot:item,...
@@ -953,6 +956,36 @@ function Codec.UnwrapRaid(s)
 	local guild, msg = (type(s) == "string" and s or ""):match("^M1~A~([^~|]+)~(G2~.+)$")
 	if not guild or #msg > 255 or msg:match("^G2~[RX]~%d+~([^~|]+)") ~= guild then return nil end
 	return msg, guild
+end
+
+-- Запись в рейд заранее: шёпотом автору рейда, поля — как у заявки в группу (GA).
+function Codec.EncodeRaidSignup(id, fp, guild, class, level, roles, note, ilvl)
+	return "GB" .. Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note, ilvl):sub(3)
+end
+
+function Codec.DecodeRaidSignup(s)
+	if type(s) ~= "string" or s:sub(1, 3) ~= "GB~" then return nil end
+	return Codec.DecodeGroupApply("GA" .. s:sub(3))
+end
+
+function Codec.EncodeRaidLeave(id)
+	return ("GC~%d"):format(id)
+end
+
+function Codec.DecodeRaidLeave(s)
+	return groupId(type(s) == "string" and s:match("^GC~(%d+)"))
+end
+
+-- Ответ автора рейда на запись: A — записан, D — вычеркнут, F — мест нет.
+function Codec.EncodeRaidReply(id, answer)
+	return ("GD~%d~%s"):format(id, answer)
+end
+
+function Codec.DecodeRaidReply(s)
+	local rawId, answer = (type(s) == "string" and s or ""):match("^GD~(%d+)~([ADF])")
+	local id = groupId(rawId)
+	if not id then return nil end
+	return id, answer
 end
 
 ---------------------------------------------------------------------------

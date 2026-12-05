@@ -246,7 +246,9 @@ end
 -- Доска
 ---------------------------------------------------------------------------
 local function Act(it)
-	if it.action == "apply" then
+	if it.raid then
+		ns.RaidsPane.Act(it)
+	elseif it.action == "apply" then
 		local ok, why, arg = Groups.Apply(it.key, Groups.MyRoles(), "")
 		if not ok then Say(why, arg) end
 	elseif it.action == "withdraw" then

@@ -869,7 +869,8 @@ end
 function Views.RaidWhy(why, arg)
 	if why == "nocert" then return ns.Security.NotReadyReason() end
 	if why == "wait" then return L.RAIDS_WHY_WAIT:format(arg or 0) end
-	return rawget(L, "RAIDS_WHY_" .. tostring(why):upper()) or L.GROUPS_WHY_FAILED
+	local key = tostring(why):upper()
+	return rawget(L, "RAIDS_WHY_" .. key) or rawget(L, "GROUPS_WHY_" .. key) or L.GROUPS_WHY_FAILED
 end
 
 local function RaidTip(e, own)
@@ -890,12 +891,15 @@ local function RaidTip(e, own)
 		if e.note ~= "" then tt:AddLine(e.note, 0.8, 0.8, 0.8, true) end
 		local save = not own and ns.Raids.SaveState(e)
 		if save then tt:AddLine(L["RAIDS_SAVE_" .. save:upper() .. "_TIP"], 1, 0.6, 0.2, true) end
+		local mine = not own and ns.Raids.MySignup(e)
+		if mine and mine.state == "queued" then tt:AddLine(L.RAIDS_TIP_QUEUED, 0.8, 0.8, 0.8, true) end
 		tt:AddLine(own and L.RAIDS_TIP_OPEN or L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 	end
 end
 
--- Рейд на доске: когда сбор, куда, кого ищем; справа — сохранение или сколько до сбора.
+-- Рейд на доске: когда сбор, куда, кого ищем; справа — запись, сохранение или сколько до сбора.
+-- action: "signup" или "leave".
 local function RaidRow(e, own)
 	local level = (e.level and e.level > 0) and (", " .. e.level) or ""
 	local row = {
@@ -912,20 +916,95 @@ local function RaidRow(e, own)
 	row.detail = e.size .. "/" .. e.cap
 	local short, low = ns.Raids.Fits(e)
 	local save = not own and ns.Raids.SaveState(e)
+	local saveText = save == "in" and (GREEN .. L.RAIDS_SAVE_IN .. "|r")
+		or save == "other" and (ORANGE .. L.RAIDS_SAVE_OTHER .. "|r") or nil
+	local s = not own and ns.Raids.MySignup(e)
+	-- Мест не было — когда место освободится, можно записаться снова.
+	if s and s.state == "full" and e.size < e.cap then s = nil end
 	if own then
 		row.status = GOLD .. L.RAIDS_YOURS .. "|r"
-	elseif save == "in" then
-		row.status = GREEN .. L.RAIDS_SAVE_IN .. "|r"
-	elseif save == "other" then
-		row.status = ORANGE .. L.RAIDS_SAVE_OTHER .. "|r"
+	elseif s and (s.state == "declined" or s.state == "full") then
+		row.status = GREY .. (s.state == "declined" and L.RAIDS_YOU_STRUCK or L.GROUPS_NO_ROOM_ROW) .. "|r"
+	elseif s then
+		row.action, row.actionText = "leave", L.GROUPS_LEAVE
+		if s.state == "signed" then
+			row.status = GREEN .. L.GROUPS_YOU_SIGNED .. "|r"
+		elseif s.state == "sent" then
+			row.status = GREEN .. L.RAIDS_YOU_SENT .. "|r"
+		else
+			row.status = GREY .. L.RAIDS_YOU_QUEUED .. "|r"
+		end
 	elseif short then
 		row.status = ORANGE .. L.GROUPS_NEED_LEVEL:format(e.min) .. "|r"
 	elseif low then
 		row.status = ORANGE .. L.GROUPS_FROM_ILVL:format(e.minIlvl) .. "|r"
+	elseif e.size >= e.cap then
+		row.status = GREY .. L.GROUPS_NO_ROOM_ROW .. "|r"
 	else
-		row.status = GREY .. Views.RaidIn(e.start) .. "|r"
+		row.action, row.actionText = "signup", L.GROUPS_APPLY
+		row.status = saveText or (GREY .. Views.RaidIn(e.start) .. "|r")
 	end
 	return row
+end
+
+-- «Мой рейд» (RaidsPane): записавшиеся и прошлый состав подряд. Записи: { header, call, any, tip } —
+-- заголовок раздела, call — "signups" или "past" (кнопка «Позвать»), any — есть кого звать;
+-- { none = текст } — раздел пуст; { key, who, class, name, right, strike, tip } — игрок, who — имя
+-- для шёпота, strike — его можно вычеркнуть.
+function Views.RaidViewRows()
+	local out = {}
+	local function Mark(m)
+		if m.party then return GREEN .. L.RAIDS_PAST_PARTY .. "|r" end
+		if m.presence == "online" then return L.RAIDS_PAST_ONLINE end
+		if m.presence == "offline" then return GREY .. L.RAIDS_PAST_OFFLINE .. "|r" end
+		return ""
+	end
+	local function Any(list)
+		for _, m in ipairs(list) do
+			if not m.party and m.presence ~= "offline" then return true end
+		end
+		return false
+	end
+	local function Tip(m)
+		return function(tt)
+			tt:AddLine(Views.Name(m.name, m.class))
+			local line = Codec.Plain(m.guild or "")
+			if m.level and m.level > 0 then line = (line ~= "" and (line .. ", ") or "") .. L.TIP_LEVEL:format(m.level) end
+			if m.class and L.CLASS[m.class] then line = (line ~= "" and (line .. ", ") or "") .. L.CLASS[m.class] end
+			if line ~= "" then tt:AddLine(line, 0.8, 0.8, 0.8) end
+			if (m.ilvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_ILVL:format(m.ilvl), 0.8, 0.8, 0.8) end
+			if m.roles then tt:AddLine(L.GROUPS_TIP_ROLES:format(ns.Groups.RoleText(m.roles)), 1, 0.82, 0, true) end
+			tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+			tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+		end
+	end
+	local signups = ns.Raids.Signups()
+	out[#out + 1] = { header = L.RAIDS_SIGNUPS:format(#signups), call = #signups > 0 and "signups" or nil, any = Any(signups) }
+	if #signups == 0 then out[#out + 1] = { none = L.RAIDS_SIGNUPS_NONE } end
+	for _, s in ipairs(signups) do
+		local roles = Views.GroupRoles(s.roles)
+		local info = {}
+		if s.guild and s.guild ~= "" then info[#info + 1] = Codec.Plain(s.guild) end
+		if (s.ilvl or 0) > 0 then info[#info + 1] = L.GROUPS_ILVL:format(s.ilvl) end
+		local mark = Mark(s)
+		out[#out + 1] = {
+			key = s.key, who = s.name, class = s.class, guild = s.guild, level = s.level, strike = true,
+			name = Views.Name(s.name, s.class) .. (roles ~= "" and (" " .. roles) or ""),
+			right = mark ~= "" and mark or (GREY .. table.concat(info, ", ") .. "|r"),
+			tip = Tip(s),
+		}
+	end
+	local past, place = ns.Raids.PastRoster()
+	local mine = ns.Raids.Mine()
+	out[#out + 1] = {
+		header = L.RAIDS_PAST:format(place or (mine and mine.title) or "") .. (#past > 0 and (" (" .. #past .. ")") or ""),
+		call = #past > 0 and "past" or nil, any = Any(past), tip = L.RAIDS_PAST_TIP,
+	}
+	if #past == 0 then out[#out + 1] = { none = L.RAIDS_PAST_NONE } end
+	for _, m in ipairs(past) do
+		out[#out + 1] = { key = m.key, who = m.name, class = m.class, name = Views.Name(m.name, m.class), right = Mark(m), tip = Tip(m) }
+	end
+	return out
 end
 
 -- Мой рейд в том же виде, в каком его видят остальные.
