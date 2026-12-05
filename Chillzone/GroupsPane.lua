@@ -42,6 +42,7 @@ local function TextW() return listW - 6 - ACTION_W - INFO_W - 16 end
 local pane, list, listChild, empty, side, divider
 local idle, form, own, picker
 local rows, filters, applicantRows, sectionRows, pickerRows = {}, {}, {}, {}, {}
+local onlyChips, kindsRight = {}, 0 -- фильтры «Моя роль» и «По уровню»; где кончаются виды мест
 local filter -- вид мест или nil — все
 local editing -- "G" или "P", пока открыта форма
 local picking = false -- открыт список занятий игры: он показан вместо формы
@@ -276,7 +277,9 @@ end
 
 local function RenderList()
 	for key, chip in pairs(filters) do Mark(chip, (key == "all" and filter == nil) or key == filter) end
-	local items, total = Views.GroupRows(filter)
+	local only = Groups.Only()
+	for _, chip in ipairs(onlyChips) do Mark(chip, only[chip.only]) end
+	local items, total = Views.GroupRows(filter, only)
 	local y = 0
 	for i, it in ipairs(items) do
 		local r = Row(i)
@@ -307,6 +310,14 @@ local function RenderList()
 	empty:SetText(total > 0 and L.GROUPS_EMPTY_FILTER:format(total) or L.GROUPS_EMPTY)
 end
 
+-- Фильтры групп у правого края доски (полоса прокрутки — справа от неё, до черты панели), но не
+-- поверх видов мест.
+local function PlaceOnly()
+	local w = 0
+	for i, chip in ipairs(onlyChips) do w = w + chip.w + (i > 1 and 4 or 0) end
+	PlaceRow(pane, onlyChips, math.max(kindsRight + 6, 8 + listW + 20 - w), 8)
+end
+
 local function BuildList()
 	local chips = {}
 	local function Filter(key, kind, text)
@@ -320,7 +331,18 @@ local function BuildList()
 	end
 	Filter("all", nil, L.GROUPS_FILTER_ALL)
 	for _, kind in ipairs(Groups.KINDS) do Filter(kind, kind, L["GROUPS_KIND_" .. kind]) end
-	PlaceRow(pane, chips, 8, 8)
+	kindsRight = PlaceRow(pane, chips, 8, 8)
+	-- Фильтры групп — переключатели в том же ряду, у правого края доски.
+	for _, name in ipairs(Groups.FILTERS) do
+		local key = "GROUPS_FILTER_" .. name:upper()
+		local chip = Chip(pane, L[key], "only " .. name, function()
+			if list then list:SetVerticalScroll(0) end
+			Groups.SetOnly(name, not Groups.Only()[name])
+		end)
+		chip.only = name
+		TextTip(chip, L[key], L[key .. "_TIP"])
+		onlyChips[#onlyChips + 1] = chip
+	end
 
 	list = CreateFrame("ScrollFrame", nil, pane, "UIPanelScrollFrameTemplate")
 	list:SetPoint("TOPLEFT", 8, -34)
@@ -333,6 +355,8 @@ local function BuildList()
 	empty:SetPoint("TOPLEFT", 6, -8)
 	empty:SetWidth(LIST_W - 12)
 	empty:Hide()
+
+	PlaceOnly()
 
 	divider = pane:CreateTexture(nil, "ARTWORK")
 	divider:SetColorTexture(1, 1, 1, 0.08)
@@ -371,6 +395,7 @@ local function CloseForm()
 		form.name:ClearFocus()
 		form.note:ClearFocus()
 		form.min:ClearFocus()
+		form.ilvl:ClearFocus()
 	end
 end
 
@@ -387,6 +412,7 @@ local function OpenForm(mode)
 	form.name:SetText(edit and mine.title or "")
 	form.note:SetText(edit and mine.note or "")
 	form.min:SetText(edit and mine.min > 0 and tostring(mine.min) or "")
+	form.ilvl:SetText(edit and (mine.minIlvl or 0) > 0 and tostring(mine.minIlvl) or "")
 	form.announce:SetChecked(Groups.Announcing())
 	editing = mode
 	Pane.Render()
@@ -396,6 +422,14 @@ local function BuildIdle()
 	idle = CreateFrame("Frame", nil, side)
 	idle:SetAllPoints(side)
 	Label(idle, 0, 4, L.GROUPS_MY_ROLES, "GameFontNormal")
+	-- Мой уровень предметов: его увидят в заявках и в объявлении.
+	idle.ilvl = CreateFrame("Frame", nil, idle)
+	idle.ilvl:SetSize(140, 16)
+	idle.ilvl:SetPoint("TOPRIGHT", 0, -6)
+	idle.ilvl:EnableMouse(true)
+	idle.ilvl.text = FS(idle.ilvl, "GameFontHighlightSmall", "RIGHT")
+	idle.ilvl.text:SetAllPoints()
+	TextTip(idle.ilvl, L.GROUPS_ILVL_TITLE, L.GROUPS_MY_ILVL_TIP)
 	idle.roles = RoleChips(idle)
 	PlaceRow(idle, idle.roles, 0, 26, 6)
 	local group = Button(idle, L.GROUPS_NEW_GROUP, SIDE_W, "new group", function() OpenForm("G") end)
@@ -516,7 +550,7 @@ local function Submit()
 	local ok, why, arg = Groups.Raise({
 		mode = draft.mode, kind = draft.kind, title = form.name:GetText(), note = form.note:GetText(),
 		roles = draft.mode == "P" and Groups.MyRoles() or draft.roles,
-		cap = draft.cap, min = tonumber(form.min:GetText()) or 0,
+		cap = draft.cap, min = tonumber(form.min:GetText()) or 0, minIlvl = tonumber(form.ilvl:GetText()) or 0,
 		announce = announce and not draft.edit,
 	})
 	if not ok then
@@ -577,6 +611,12 @@ local function BuildForm()
 	form.min:SetPoint("TOPLEFT", 196, -155)
 	if form.min.SetNumeric then form.min:SetNumeric(true) end
 	if form.min.SetMaxLetters then form.min:SetMaxLetters(2) end
+	form.ilvlLabel = Label(form, 262, 142, L.GROUPS_FIELD_ILVL, "GameFontDisableSmall")
+	form.ilvl = Input(form, 50, 3)
+	form.ilvl:SetPoint("TOPLEFT", 262, -155)
+	if form.ilvl.SetNumeric then form.ilvl:SetNumeric(true) end
+	if form.ilvl.SetMaxLetters then form.ilvl:SetMaxLetters(3) end
+	TextTip(form.ilvl, L.GROUPS_FIELD_ILVL, L.GROUPS_FIELD_ILVL_TIP)
 
 	-- Только у «ищу группу»: свои роли.
 	form.rolesLabel = Label(form, 0, 98, L.GROUPS_MY_ROLES, "GameFontDisableSmall")
@@ -619,6 +659,8 @@ local function RenderForm()
 	form.capLabel:SetShown(group)
 	form.minLabel:SetShown(group)
 	form.min:SetShown(group)
+	form.ilvlLabel:SetShown(group)
+	form.ilvl:SetShown(group)
 	for _, s in ipairs(form.steppers) do
 		s:SetShown(group)
 		s.Render()
@@ -857,6 +899,9 @@ local function RenderSide()
 	own:SetShown(state == "own")
 	if state == "idle" then
 		MarkRoles(idle.roles)
+		local ilvl = Groups.MyIlvl()
+		idle.ilvl.text:SetText(L.GROUPS_MY_ILVL:format(ilvl))
+		idle.ilvl:SetShown(ilvl > 0)
 	elseif state == "form" and picking then
 		RenderPicker()
 	elseif state == "form" then
@@ -877,7 +922,7 @@ function Pane.Build(parent)
 	BuildForm()
 	BuildOwn()
 	BuildPicker()
-	Pane.frames.pane, Pane.frames.rows, Pane.frames.filters = pane, rows, filters
+	Pane.frames.pane, Pane.frames.rows, Pane.frames.filters, Pane.frames.only = pane, rows, filters, onlyChips
 	Pane.frames.idle, Pane.frames.form, Pane.frames.own, Pane.frames.picker = idle, form, own, picker
 	Pane.frames.applicants, Pane.frames.sections, Pane.frames.pickerRows = applicantRows, sectionRows, pickerRows
 	Pane.frames.list, Pane.frames.side = list, side
@@ -891,6 +936,7 @@ function Pane.Layout(width, height)
 	if not pane then return end
 	local extra = math.max(0, math.floor(width - BASE_W))
 	listW, sideX = LIST_W + extra, SIDE_X + extra
+	PlaceOnly()
 	list:SetWidth(listW)
 	listChild:SetWidth(listW)
 	empty:SetWidth(listW - 12)

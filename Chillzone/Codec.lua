@@ -38,14 +38,19 @@
 --                  класса (-- — неизвестен), роль T, H, D (- — не указана) и сколько таких; всего
 --                  не больше 40. Больше GROUP_COMP байт — только роли, классы "--". Прежние
 --                  версии поле не читают: их шаблон кончается примечанием.
+--           ilvl   после 0.20.1, после состава (у P состав пустой): средний уровень надетых
+--                  предметов автора, 0 или пусто — неизвестен; у G за ним imin — нужный уровень
+--                  предметов, 0 или пусто — любой. Нули в конце не пишутся. Прежние версии поля
+--                  не читают.
 --         Подписывается и идёт как чат: S1 по GUILD своей гильдии и через реле (режим P).
 --         Через реле — ещё и второй подписью в конверте строки чата (после 0.14.0):
 --           M1~A~guild~G1~...   guild — та же, что внутри G1. Реле и репортёры 0.13.1 и
 --                               старше пересылают его как строку чата и сами отбрасывают
 --                               (третье поле не номер), а новые клиенты читают вложенное G1.
 --         GQ~ по GUILD — вошедший просит объявления заново.
---         GA~id~fp~guild~class~level~t.h.d~note (заявка) · GW~id (отзыв) · GR~id~A|I|D (ответ:
---         записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
+--         GA~id~fp~guild~class~level~t.h.d~note[~ilvl] (заявка; ilvl — средний уровень надетых
+--         предметов, после 0.20.1, прежние версии его не читают) · GW~id (отзыв) · GR~id~A|I|D
+--         (ответ: записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
 -- Мастера: W1~C~st~guild~class~level~profs~note · W1~X~st~guild (карточка снята)   (после 0.14.2)
 --           st     серверное время последней правки карточки, десятичное
 --           profs  id:skill:max:n:hash[:show[:specs]][,...] — не больше CRAFT_PROFS профессий:
@@ -568,6 +573,7 @@ Codec.GROUP_APPLY_NOTE = 80
 Codec.GROUP_CAP = 40 -- мест в рейде
 Codec.GROUP_EVERY_MAX = 60
 Codec.GROUP_COMP = 60 -- байт на состав с классами; длиннее — только роли, остальное отдаётся примечанию
+Codec.GROUP_ILVL = 999 -- средний уровень предметов: больше не бывает
 local GROUP_TIME_MAX = 4102444800 -- 2100 год: серверное время размещения
 
 local function IsTail(b)
@@ -664,10 +670,16 @@ function Codec.DecodeComp(s)
 	return out, total
 end
 
+-- Уровень предметов на проводе: 0 — неизвестен или не нужен.
+local function ilvlOf(v)
+	return bounded(v, 0, Codec.GROUP_ILVL)
+end
+
 -- l: { mode, id, guild, class, level, kind, roles = { t, h, d }, size, cap, min, every, title, note,
--- comp }. nil — нет номера, гильдии или (у группы) названия. comp — состав, как у EncodeComp, только
--- у группы; длиннее GROUP_COMP байт он уходит без классов. Примечание укорачивается, чтобы всё
--- сообщение уместилось в 255 байт.
+-- comp, ilvl, minIlvl }. nil — нет номера, гильдии или (у группы) названия. comp — состав, как у
+-- EncodeComp, только у группы; длиннее GROUP_COMP байт он уходит без классов. ilvl — средний уровень
+-- предметов автора, minIlvl — нужный уровень предметов (только у группы). Примечание укорачивается,
+-- чтобы всё сообщение уместилось в 255 байт.
 function Codec.EncodeGroup(l)
 	local guild = clean(l.guild)
 	local id = groupId(tostring(floor(tonumber(l.id) or 0)))
@@ -680,15 +692,19 @@ function Codec.EncodeGroup(l)
 		bounded(l.level, 0, 255), Codec.GROUP_KINDS[l.kind] and l.kind or "O", encRoles(l.roles),
 		bounded(l.size, 1, Codec.GROUP_CAP), bounded(l.cap, 0, Codec.GROUP_CAP), bounded(l.min, 0, 255),
 		bounded(l.every, 1, Codec.GROUP_EVERY_MAX))
-	local comp = l.mode == "G" and Codec.GroupComp(l.comp) or ""
-	if comp ~= "" then comp = "~" .. comp end
-	local note = Codec.GroupText(l.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #comp))
-	return head .. title .. "~" .. note .. comp
+	-- Хвост после примечания: состав, уровень предметов автора и нужный; пустые поля в конце не пишутся.
+	local ilvl, minIlvl = ilvlOf(l.ilvl), l.mode == "G" and ilvlOf(l.minIlvl) or 0
+	local fields = { l.mode == "G" and Codec.GroupComp(l.comp) or "", ilvl > 0 and tostring(ilvl) or "",
+		minIlvl > 0 and tostring(minIlvl) or "" }
+	while #fields > 0 and fields[#fields] == "" do fields[#fields] = nil end
+	local tail = #fields > 0 and ("~" .. table.concat(fields, "~")) or ""
+	local note = Codec.GroupText(l.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #tail))
+	return head .. title .. "~" .. note .. tail
 end
 
 -- Таблица как у EncodeGroup или nil. Незнакомый вид места читается как «прочее», поля после
--- состава не мешают: их добавят следующие версии. Испорченный состав отбрасывается, объявление
--- остаётся; без состава comp нет.
+-- уровня предметов не мешают: их добавят следующие версии. Испорченный состав отбрасывается,
+-- объявление остаётся; без состава comp нет. ilvl и minIlvl есть, только если больше нуля.
 function Codec.DecodeGroup(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
 	local mode, rawId, rest = s:match("^G1~([GPX])~(%d+)~(.+)$")
@@ -704,13 +720,18 @@ function Codec.DecodeGroup(s)
 	if not guild or LongGuild(guild) then return nil end
 	title = Codec.GroupText(title, Codec.GROUP_TITLE)
 	if title == "" and mode == "G" then return nil end
+	-- Хвост: состав, уровень предметов автора, нужный уровень предметов. Испорченное число — как пусто.
+	local comp, rawIlvl, rawMin = rest:match("^~([^~]*)~?([^~]*)~?([^~]*)", after)
+	local ilvl = rawIlvl and rawIlvl:find("^%d%d?%d?$") and tonumber(rawIlvl) or 0
+	local minIlvl = mode == "G" and rawMin and rawMin:find("^%d%d?%d?$") and tonumber(rawMin) or 0
 	return {
 		mode = mode, id = id, guild = guild, class = classFile(class), level = bounded(level, 0, 255),
 		kind = Codec.GROUP_KINDS[kind] and kind or "O", roles = decRoles(t, h, d),
 		size = bounded(size, 1, Codec.GROUP_CAP), cap = bounded(cap, 0, Codec.GROUP_CAP),
 		min = bounded(min, 0, 255), every = bounded(every, 1, Codec.GROUP_EVERY_MAX),
 		title = title, note = Codec.GroupText(note, Codec.GROUP_NOTE),
-		comp = mode == "G" and Codec.DecodeComp(rest:match("^~([^~]*)", after)) or nil,
+		comp = mode == "G" and Codec.DecodeComp(comp) or nil,
+		ilvl = ilvl > 0 and ilvl or nil, minIlvl = minIlvl > 0 and minIlvl or nil,
 	}
 end
 
@@ -730,21 +751,26 @@ function Codec.UnwrapGroup(s)
 	return msg, guild
 end
 
--- Заявка в группу: шёпотом автору объявления. fp — отпечаток сертификата просящего.
-function Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note)
+-- Заявка в группу: шёпотом автору объявления. fp — отпечаток сертификата просящего, ilvl —
+-- средний уровень его надетых предметов (0 — неизвестен, поле не пишется).
+function Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note, ilvl)
+	ilvl = ilvlOf(ilvl)
 	return ("GA~%d~%s~%s~%s~%d~%s~"):format(id, fp, clean(guild), classCode(class), bounded(level, 0, 255), encRoles(roles))
-		.. Codec.GroupText(note, Codec.GROUP_APPLY_NOTE)
+		.. Codec.GroupText(note, Codec.GROUP_APPLY_NOTE) .. (ilvl > 0 and ("~" .. ilvl) or "")
 end
 
 function Codec.DecodeGroupApply(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
-	local rawId, fp, guild, class, level, t, h, d, note = s:match(
-		"^GA~(%d+)~([%w_-]+)~([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~([^~]*)")
+	local rawId, fp, guild, class, level, t, h, d, note, after = s:match(
+		"^GA~(%d+)~([%w_-]+)~([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~([^~]*)()")
 	local id = groupId(rawId)
 	if not id or LongGuild(guild) then return nil end
+	local raw = s:match("^~([^~]*)", after)
+	local ilvl = raw and raw:find("^%d%d?%d?$") and tonumber(raw) or 0
 	return {
 		id = id, fp = fp, guild = guild, class = classFile(class), level = bounded(level, 0, 255),
 		roles = decRoles(t, h, d), note = Codec.GroupText(note, Codec.GROUP_APPLY_NOTE),
+		ilvl = ilvl > 0 and ilvl or nil,
 	}
 end
 

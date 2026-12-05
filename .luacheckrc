@@ -65,6 +65,7 @@ read_globals = {
 	"FCF_GetNumActiveChatFrames",
 	"FCF_OpenNewWindow",
 	"FCF_SelectDockFrame",
+	"GetAverageItemLevel",
 	"GetChannelList",
 	"GetChannelName",
 	"GetChatWindowInfo",

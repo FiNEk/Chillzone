@@ -733,6 +733,7 @@ local function GroupTip(e, own)
 		if e.level and e.level > 0 then who = who .. ", " .. L.TIP_LEVEL:format(e.level) end
 		if e.class and L.CLASS[e.class] then who = who .. ", " .. L.CLASS[e.class] end
 		tt:AddLine(who, 0.8, 0.8, 0.8)
+		if (e.ilvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_ILVL:format(e.ilvl), 0.8, 0.8, 0.8) end
 		tt:AddLine(" ")
 		if e.mode == "G" then
 			tt:AddLine(e.title, 1, 1, 1, true)
@@ -742,6 +743,7 @@ local function GroupTip(e, own)
 			-- Состав: классы и роли без имён. Автор прежней версии его не присылает.
 			for _, line in ipairs(Views.GroupComp(e.comp)) do tt:AddLine(line, 1, 1, 1, true) end
 			if e.min > 0 then tt:AddLine(L.GROUPS_TIP_MIN:format(e.min), 0.8, 0.8, 0.8) end
+			if (e.minIlvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_MIN_ILVL:format(e.minIlvl), 0.8, 0.8, 0.8) end
 		else
 			tt:AddLine(e.title ~= "" and e.title or L.GROUPS_ANYWHERE, 1, 1, 1, true)
 			tt:AddLine(L.GROUPS_TIP_ROLES:format(ns.Groups.RoleText(e.roles)), 1, 0.82, 0, true)
@@ -761,14 +763,16 @@ local ROW_ICONS_CAP = 5 -- значки состава в строке доск�
 -- вместо кнопки или под ней.
 local function GroupRow(e, own)
 	local level = (e.level and e.level > 0) and (", " .. e.level) or ""
+	if (e.ilvl or 0) > 0 then level = level .. ", " .. L.GROUPS_ILVL:format(e.ilvl) end
 	local row = {
 		key = e.key, e = e, own = own,
 		name = Views.Name(e.name, e.class) .. "  " .. GREY .. Codec.Plain(e.guild) .. level .. "|r",
 		tip = GroupTip(e, own),
 	}
 	local note = e.note ~= "" and (GREY .. " — " .. e.note .. "|r") or ""
-	-- Уровни — в скобках после названия: «Уровень от» автора и рекомендация игры для места.
-	local levels = e.title ~= "" and ns.Groups.Levels(e.title, e.mode == "G" and e.min or 0) or ""
+	-- Уровни — в скобках после названия: «Уровень от» автора, рекомендация игры для места и
+	-- нужный уровень предметов.
+	local levels = ns.Groups.Needs(e.title, e.mode == "G" and e.min or 0, e.mode == "G" and e.minIlvl or 0)
 	levels = levels ~= "" and (GREY .. " (" .. levels .. ")|r") or ""
 	if e.mode == "G" then
 		local need = Views.GroupRoles(e.roles, true)
@@ -799,6 +803,8 @@ local function GroupRow(e, own)
 		row.status = GREY .. L.GROUPS_YOU_DECLINED .. "|r"
 	elseif e.short then
 		row.status = ORANGE .. L.GROUPS_NEED_LEVEL:format(e.min) .. "|r"
+	elseif e.lowIlvl then
+		row.status = ORANGE .. L.GROUPS_FROM_ILVL:format(e.minIlvl) .. "|r"
 	elseif e.size >= e.cap then
 		row.status = GREY .. L.GROUPS_NO_ROOM_ROW .. "|r"
 	else
@@ -816,15 +822,17 @@ local function OwnEntry()
 	return {
 		key = ns.myKey, name = U.Display(ns.me), guild = ns.MyGuild() or "", class = class, level = UnitLevel("player") or 0,
 		mode = mine.mode, id = mine.id, raised = mine.id, kind = mine.kind, title = mine.title, note = mine.note,
-		roles = mine.roles, size = size, cap = mine.cap, min = mine.min,
+		roles = mine.roles, size = size, cap = mine.cap, min = mine.min, minIlvl = mine.minIlvl,
+		ilvl = ns.Groups.MyIlvl(),
 		comp = mine.mode == "G" and ns.Groups.Composition() or nil,
 	}
 end
 
 -- Строки доски: { header = текст } перед разделом и записи GroupRow. kind — только этот вид
--- мест (nil — все). Второе значение — сколько объявлений всего, без учёта фильтра.
-function Views.GroupRows(kind)
-	local groups, players = ns.Groups.List(kind)
+-- мест (nil — все), only — фильтры групп (Groups.Only). Второе значение — сколько объявлений
+-- всего, без учёта фильтров.
+function Views.GroupRows(kind, only)
+	local groups, players = ns.Groups.List(kind, only)
 	local own = OwnEntry()
 	local rows = {}
 	local function Section(list, mode, title)
@@ -854,6 +862,7 @@ function Views.GroupApplicants()
 	local function Add(a)
 		local who = Codec.Plain(a.guild or "")
 		if a.level and a.level > 0 then who = who .. ", " .. a.level end
+		if (a.ilvl or 0) > 0 then who = who .. ", " .. L.GROUPS_ILVL:format(a.ilvl) end
 		local roles = Views.GroupRoles(a.roles)
 		local state = a.state
 		if state ~= "new" and a.party then state = "party" end
@@ -868,6 +877,7 @@ function Views.GroupApplicants()
 				if a.level and a.level > 0 then line = line .. ", " .. L.TIP_LEVEL:format(a.level) end
 				if a.class and L.CLASS[a.class] then line = line .. ", " .. L.CLASS[a.class] end
 				tt:AddLine(line, 0.8, 0.8, 0.8)
+				if (a.ilvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_ILVL:format(a.ilvl), 0.8, 0.8, 0.8) end
 				tt:AddLine(L.GROUPS_TIP_ROLES:format(ns.Groups.RoleText(a.roles)), 1, 0.82, 0, true)
 				if a.note and a.note ~= "" then tt:AddLine(a.note, 0.8, 0.8, 0.8, true) end
 				tt:AddLine(L.GROUPS_TIP_CLAIM, 0.6, 0.6, 0.6, true)

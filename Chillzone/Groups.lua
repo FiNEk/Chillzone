@@ -33,6 +33,11 @@
 -- список занятий игры (C_LFGList) служит только подсказкой: название для поля и рекомендуемые
 -- уровни места рядом с названием (Groups.Levels). Сроки и лимиты портированы из Olympus
 -- Groups.lua и Board.lua.
+--
+-- Уровень предметов (ilvl) — средний по надетым, его называет игра (GetAverageItemLevel). Он идёт
+-- хвостовым полем в G1 и GA, а у группы ещё и нужный уровень предметов: это слова автора и
+-- просящего, как класс и уровень. Клиенты 0.20.1 и старше поля не читают, заявки от них приходят
+-- без ilvl. Фильтры доски («Моя роль», «По уровню») — только на этом клиенте, по сети не идут.
 local ADDON, ns = ...
 
 local U = ns.Util
@@ -59,8 +64,8 @@ local lastHeard = {} -- [ключ просящего] = когда он прос
 -- ns.char.groups: моё объявление, заявки ко мне, мои записи, роли и время последней строки в
 -- общий чат (announced, по часам сервера) переживают /reload
 local saved
-local mine -- моё объявление: { mode, id, kind, title, note, roles = { t, h, d }, cap, min }
--- Заявки ко мне по порядку: { key, name, guild, class, level, roles, note, at, state, took }.
+local mine -- моё объявление: { mode, id, kind, title, note, roles = { t, h, d }, cap, min, minIlvl }
+-- Заявки ко мне по порядку: { key, name, guild, class, level, ilvl, roles, note, at, state, took }.
 -- state: "new" — ждёт ответа, "signed" — записан, "invited" — записан и позван; took — роль,
 -- которую он занял в «Кого ещё ищем».
 local applicants = {}
@@ -70,6 +75,7 @@ local sealing, dirty = false, false
 local wrapMsg, wrapFor -- конверт, ещё не отданный в подпись: текст G1 и номер объявления
 local wrapAt, wrapId = -1e9, nil -- когда и для какого объявления подписан последний конверт
 local lastSent, nextBeat, sentSize, sentComp = -1e9, 0, nil, nil
+local shownIlvl -- мой уровень предметов, который видит вкладка
 local lastRaise, raises = -1e9, {}
 local lastAsk, lastServe, lastServeMine = -1e9, -1e9, -1e9
 local askAt -- когда после входа просить объявления; nil — уже просили
@@ -98,6 +104,17 @@ local function Me()
 	local _, class = UnitClass("player")
 	return class, UnitLevel("player") or 0
 end
+
+-- Средний уровень надетых предметов целым числом; 0 — игра его не называет. Игра отдаёт средний
+-- по лучшим вещам с сумками и по надетым: в заявке и объявлении — надетые.
+local function MyIlvl()
+	if type(GetAverageItemLevel) ~= "function" then return 0 end
+	local ok, overall, equipped = pcall(GetAverageItemLevel)
+	local v = ok and (tonumber(equipped) or tonumber(overall)) or nil
+	if not v or v ~= v or v <= 0 then return 0 end
+	return math.min(Codec.GROUP_ILVL, math.floor(v))
+end
+Groups.MyIlvl = MyIlvl
 
 -- Кто сейчас со мной в группе, кроме меня: [ключ] = класс от игры (или true, если игра его не
 -- назвала). Имена остаются на этом клиенте.
@@ -355,20 +372,54 @@ function Groups.Receive(msg, _, dist, ctx)
 end
 ns.Comm.On("G1", Groups.Receive)
 
--- Объявления для вкладки: группы и игроки, новые сверху. kind — только этот вид мест.
+-- Фильтры доски на этом персонаже: role — только группы с местом под одну из моих ролей, fit —
+-- без групп, куда не пускает уровень персонажа или предметов.
+Groups.FILTERS = { "role", "fit" }
+
+function Groups.Only()
+	local only = saved and saved.only or {}
+	return { role = only.role == true, fit = only.fit == true }
+end
+
+function Groups.SetOnly(name, on)
+	if not saved or (name ~= "role" and name ~= "fit") then return end
+	saved.only[name] = on and true or nil
+	ns.Fire("GROUPS")
+end
+
+-- Есть место под одну из моих ролей: автор ищет её или «любые роли», и группа не полна. Без моих
+-- ролей фильтр ничего не скрывает: судить не по чему.
+local function RoomForMe(e, roles)
+	if not AnyRole(roles) then return true end
+	if e.size >= e.cap then return false end
+	if not AnyRole(e.roles) then return true end
+	for _, k in ipairs(Groups.ROLES) do
+		if roles[k] > 0 and (e.roles[k] or 0) > 0 then return true end
+	end
+	return false
+end
+
+-- Объявления для вкладки: группы и игроки, новые сверху. kind — только этот вид мест, only —
+-- фильтры групп как у Groups.Only (игроков они не касаются; группа с моей заявкой видна всегда).
 -- У записи: applied — состояние моей заявки, sending — заявка ещё ждёт отправки,
--- short — мой уровень ниже нужного.
-function Groups.List(kind)
+-- short — мой уровень ниже нужного, lowIlvl — мой уровень предметов ниже нужного.
+function Groups.List(kind, only)
 	local groups, players = {}, {}
 	local _, level = Me()
+	local ilvl, roles = MyIlvl(), Groups.MyRoles()
 	for key, e in pairs(board) do
 		if not kind or e.kind == kind then
 			local a = applied[key]
 			e.applied = a and a.id == e.id and a.state or nil
 			e.sending = a and a.id == e.id and a.sending or nil
 			e.short = e.min > 0 and level < e.min
-			local list = e.mode == "G" and groups or players
-			list[#list + 1] = e
+			e.lowIlvl = (e.minIlvl or 0) > 0 and ilvl < e.minIlvl
+			local shown = e.mode ~= "G" or e.applied or not only
+				or ((not only.role or RoomForMe(e, roles)) and (not only.fit or (not e.short and not e.lowIlvl)))
+			if shown then
+				local list = e.mode == "G" and groups or players
+				list[#list + 1] = e
+			end
 		end
 	end
 	local function order(a, b)
@@ -453,7 +504,7 @@ local function Broadcast(prio)
 	local msg = Codec.EncodeGroup({
 		mode = mine.mode, id = mine.id, guild = guild, class = class, level = level, kind = mine.kind,
 		roles = mine.roles, size = mine.mode == "G" and size or 1, cap = mine.cap, min = mine.min,
-		every = every, title = mine.title, note = mine.note, comp = people,
+		every = every, title = mine.title, note = mine.note, comp = people, ilvl = MyIlvl(), minIlvl = mine.minIlvl,
 	})
 	if not msg then return false, "failed" end
 	local id, now = mine.id, ns.Now()
@@ -543,6 +594,7 @@ local function Normalize(spec)
 		roles = CopyRoles(spec.roles, mode == "P"),
 		cap = mode == "G" and cap or 0,
 		min = math.max(0, math.min(255, math.floor(tonumber(spec.min) or 0))),
+		minIlvl = mode == "G" and math.max(0, math.min(Codec.GROUP_ILVL, math.floor(tonumber(spec.minIlvl) or 0))) or 0,
 	}
 end
 
@@ -565,7 +617,7 @@ end
 local function Announce(l)
 	if not ns.Chat then return false end
 	local text = AnnounceText(l, l.title)
-	local levels = l.title ~= "" and Groups.Levels(l.title, l.mode == "G" and l.min or 0) or ""
+	local levels = l.title ~= "" and Groups.Needs(l.title, l.mode == "G" and l.min or 0, l.minIlvl) or ""
 	if levels ~= "" then
 		local full = AnnounceText(l, L.GROUPS_TITLE_LEVELS:format(l.title, levels))
 		if #full <= ns.Chat.PartBudget() or #text > ns.Chat.PartBudget() then text = full end
@@ -597,7 +649,7 @@ function Groups.Announce()
 end
 
 -- Разместить объявление или поправить своё. spec: { mode = "G" | "P", kind, title, note,
--- roles = { t, h, d }, cap, min, announce }. Возвращает true или false и причину:
+-- roles = { t, h, d }, cap, min, minIlvl, announce }. Возвращает true или false и причину:
 -- "member", "nocert", "ingroup", "title", "roles", "full", "wait" (и секунды), причины
 -- Security.Seal. Правка того же вида объявления лимит размещений не тратит. Собирать можно и из
 -- чужой группы: звать записанных автор будет, когда выйдет из неё или станет лидером.
@@ -665,7 +717,7 @@ local function OpenApplies()
 end
 
 -- Попроситься в группу автора key. Причины отказа: "gone", "nocert", "lockdown", "already",
--- "noroom", "wait", "many", "roles", "level", "failed".
+-- "noroom", "wait", "many", "roles", "level", "ilvl", "failed".
 function Groups.Apply(key, roles, note)
 	local e = board[key]
 	if not e or e.mode ~= "G" then return false, "gone" end
@@ -681,11 +733,13 @@ function Groups.Apply(key, roles, note)
 	if not AnyRole(roles) then return false, "roles" end
 	local class, level = Me()
 	if e.min > 0 and level < e.min then return false, "level" end
+	local ilvl = MyIlvl()
+	if (e.minIlvl or 0) > 0 and ilvl < e.minIlvl then return false, "ilvl" end
 	-- «Заявка отправлена» — только когда сервер принял GA; до того она «отправляется».
 	local entry = { id = e.id, at = now, state = "sent", roles = roles, sending = true }
 	local name = e.name
 	ns.Security.Introduce(name) -- автору не придётся спрашивать сертификат отдельно
-	local sent = ns.Comm.Send("WHISPER", Codec.EncodeGroupApply(e.id, cert.fp, guild, class, level, roles, note), {
+	local sent = ns.Comm.Send("WHISPER", Codec.EncodeGroupApply(e.id, cert.fp, guild, class, level, roles, note, ilvl), {
 		target = name, prio = true, key = "ga:" .. key,
 		done = function(ok, why)
 			if applied[key] ~= entry then return end
@@ -809,7 +863,7 @@ ns.Comm.On("GA", function(msg, sender, dist)
 		end
 		-- Гильдия — из сертификата, остальное — слова просящего.
 		known.name, known.guild = U.Display(certificate.name), certificate.guild
-		known.class, known.level, known.roles, known.note = a.class, a.level, a.roles, a.note
+		known.class, known.level, known.roles, known.note, known.ilvl = a.class, a.level, a.roles, a.note, a.ilvl
 		-- Записанный просится снова, например после /reload: напомнить ему, что он записан.
 		if known.state ~= "new" then Reply(known, "A") end
 		ns.Fire("GROUPS")
@@ -1119,6 +1173,16 @@ function Groups.LevelRange(from, to)
 	return L.GROUPS_FROM_LEVEL:format(from)
 end
 
+-- Требования объявления рядом с названием: уровни (Groups.Levels) и нужный уровень предметов.
+-- "" — требований нет.
+function Groups.Needs(title, min, minIlvl)
+	local levels = title ~= "" and Groups.Levels(title, min) or ""
+	minIlvl = math.floor(tonumber(minIlvl) or 0)
+	local items = minIlvl > 0 and L.GROUPS_FROM_ILVL:format(minIlvl) or ""
+	if levels ~= "" and items ~= "" then return levels .. ", " .. items end
+	return levels ~= "" and levels or items
+end
+
 -- Уровни объявления рядом с названием. Нижняя граница — «Уровень от» автора, если он его
 -- задал, иначе рекомендация игры для места; верхняя — рекомендация игры. Получатель берёт
 -- место из своего списка игры: в G1 верхней границы нет, формат обмена тот же.
@@ -1184,6 +1248,7 @@ local function Restore()
 	ns.char.groups = type(ns.char.groups) == "table" and ns.char.groups or {}
 	saved = ns.char.groups
 	saved.roles = type(saved.roles) == "table" and saved.roles or {}
+	saved.only = type(saved.only) == "table" and saved.only or {}
 	if type(saved.announced) ~= "number" then saved.announced = nil end
 	local m = saved.mine
 	local valid = type(m) == "table" and (m.mode == "G" or m.mode == "P") and type(m.id) == "number"
@@ -1203,6 +1268,7 @@ local function Restore()
 			-- Записанные остаются записанными, а приглашения игры /reload не переживают.
 			a.state = (a.state == "signed" or a.state == "invited") and "signed" or "new"
 			a.invitedAt, a.party = nil, nil
+			if type(a.ilvl) ~= "number" then a.ilvl = nil end
 			if a.state == "new" or (a.took ~= "t" and a.took ~= "h" and a.took ~= "d") then a.took = nil end
 		end
 	end
@@ -1254,6 +1320,20 @@ ns.On("GUILD_CHANGED", function()
 	if mine then Forget() end
 	ns.Fire("GROUPS")
 end)
+
+-- Другой уровень предметов: вкладка показывает новый. Своё объявление унесёт его следующим
+-- плановым повтором: отдельная правка на каждую смену снаряжения (удочка, другой комплект) тратила
+-- бы полосу GUILD и реле.
+local function GearChanged()
+	local ilvl = MyIlvl()
+	if ilvl == shownIlvl then return end
+	shownIlvl = ilvl
+	ns.Fire("GROUPS")
+end
+-- Второго события у старых клиентов может не быть: регистрация без него не должна падать.
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_AVG_ITEM_LEVEL_UPDATE" }) do
+	pcall(ns.RegisterEvent, event, GearChanged)
+end
 
 ns.Status(function()
 	local own = mine and (mine.mode == "G" and L.GROUPS_STATUS_GROUP or L.GROUPS_STATUS_PLAYER) or L.GROUPS_STATUS_NONE

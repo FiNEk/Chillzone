@@ -2047,3 +2047,215 @@ T.test("groups: уровни места из списка игры — в спи
 	NoErrors(c.A, "автор")
 	NoErrors(c.V, "получатель")
 end)
+
+---------------------------------------------------------------------------
+-- Уровень предметов (ilvl) и фильтры доски
+---------------------------------------------------------------------------
+T.test("groups codec: уровень предметов автора и нужный — хвостом после состава", function()
+	local Codec = codec()
+	local l = listing()
+	l.comp = { { class = "PALADIN", role = "t" } }
+	l.ilvl, l.minIlvl = 58, 55
+	local msg = Codec.EncodeGroup(l)
+	local tail = "~идём до конца, без спешки~PAT1~58~55"
+	T.eq(msg:sub(-#tail), tail, "после состава: свой уровень предметов и нужный")
+	local d = Codec.DecodeGroup(msg)
+	T.eq(d.ilvl, 58)
+	T.eq(d.minIlvl, 55)
+	T.same(d.comp, { { class = "PALADIN", role = "t", count = 1 } }, "состав на месте")
+	-- Шаблон прежних версий кончается примечанием, состав они берут до следующей «~».
+	local OLD = "^G1~([GPX])~(%d+)~([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%u)~(%d%d?)%.(%d%d?)%.(%d%d?)~(%d%d?)~(%d%d?)"
+		.. "~(%d%d?%d?)~(%d%d?)~([^~]*)~([^~]*)()"
+	local after = select(16, msg:match(OLD))
+	T.eq(select(15, msg:match(OLD)), "идём до конца, без спешки", "примечание у прежних версий")
+	T.eq(msg:match("^~([^~]*)", after), "PAT1", "состав у прежних версий")
+	-- Без состава его поле пустое, нули в конце не пишутся.
+	l.comp, l.minIlvl = nil, 0
+	msg = Codec.EncodeGroup(l)
+	T.eq(msg:sub(-#"спешки~~58"), "спешки~~58")
+	d = Codec.DecodeGroup(msg)
+	T.no(d.comp)
+	T.eq(d.ilvl, 58)
+	T.no(d.minIlvl)
+	l.ilvl = 0
+	T.eq(Codec.EncodeGroup(l), Codec.EncodeGroup(listing()), "без уровня предметов — прежний пакет")
+	l.minIlvl = 40
+	T.eq(Codec.EncodeGroup(l):sub(-#"спешки~~~40"), "спешки~~~40", "нужный без своего")
+	d = Codec.DecodeGroup(Codec.EncodeGroup(l))
+	T.no(d.ilvl)
+	T.eq(d.minIlvl, 40)
+	-- У «ищу группу» нужного уровня нет, свой есть.
+	l.mode, l.cap, l.title, l.ilvl = "P", 0, "", 57
+	msg = Codec.EncodeGroup(l)
+	T.eq(msg:sub(-#"спешки~~57"), "спешки~~57")
+	d = Codec.DecodeGroup(msg)
+	T.eq(d.ilvl, 57)
+	T.no(d.minIlvl)
+	-- Испорченные числа — как пусто, объявление остаётся; поля следующих версий не мешают.
+	local base = "G1~G~1794412800~Чиллзон~PA~23~D~1.0.2~2~5~18~5~Копи~заметка~"
+	d = Codec.DecodeGroup(base .. "PAT1~abc~1000")
+	T.ok(d and d.comp, "объявление и состав читаются")
+	T.no(d.ilvl)
+	T.no(d.minIlvl)
+	d = Codec.DecodeGroup(base .. "~61~60~новое поле")
+	T.eq(d.ilvl, 61)
+	T.eq(d.minIlvl, 60)
+	-- Длинное примечание укорачивается, хвост умещается; больше GROUP_ILVL не бывает.
+	l = listing()
+	l.guild, l.title, l.note = ("Щ"):rep(24), ("Ж"):rep(40), ("я"):rep(90)
+	l.ilvl, l.minIlvl = 5000, 999
+	msg = Codec.EncodeGroup(l)
+	T.ok(#msg <= 255, "уместилось")
+	d = Codec.DecodeGroup(msg)
+	T.eq(d.ilvl, Codec.GROUP_ILVL)
+	T.eq(d.minIlvl, 999)
+end)
+
+T.test("groups codec: уровень предметов в заявке", function()
+	local Codec = codec()
+	local roles = { t = 0, h = 1, d = 1 }
+	local msg = Codec.EncodeGroupApply(1794412800, "abcdefgh12345678", "Чиллзон", "DRUID", 22, roles, "могу лечить", 58)
+	T.eq(msg:sub(-#"могу лечить~58"), "могу лечить~58")
+	local a = Codec.DecodeGroupApply(msg)
+	T.eq(a.ilvl, 58)
+	T.eq(a.note, "могу лечить")
+	-- Шаблон прежних версий кончается примечанием: число ему не мешает.
+	local OLD = "^GA~(%d+)~([%w_-]+)~([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~([^~]*)"
+	T.eq(select(9, msg:match(OLD)), "могу лечить")
+	-- Без уровня предметов — прежний пакет.
+	msg = Codec.EncodeGroupApply(1794412800, "abcdefgh12345678", "Чиллзон", "DRUID", 22, roles, "могу лечить")
+	T.eq(msg:sub(-#"0.1.1~могу лечить"), "0.1.1~могу лечить")
+	T.no(Codec.DecodeGroupApply(msg).ilvl)
+	T.no(Codec.DecodeGroupApply(msg .. "~abc").ilvl, "испорченное число")
+	T.eq(Codec.DecodeGroupApply(msg .. "~61~новое поле").ilvl, 61, "поля следующих версий не мешают")
+end)
+
+T.test("groups: уровень предметов — в объявлении, в заявке и как требование", function()
+	local w, c = Build()
+	c.A.ilvl, c.V.ilvl = 60, 50
+	local L = c.V.ns.L
+	T.ok(c.A.ns.Groups.Raise(Spec({ minIlvl = 55 })))
+	T.eq(c.A.ns.Groups.Mine().minIlvl, 55)
+	w:Run(30)
+	local e = Seen(c.V, c.A)
+	T.eq(e.ilvl, 60, "уровень предметов автора")
+	T.eq(e.minIlvl, 55, "нужный уровень предметов")
+	T.ok(c.V.ns.Groups.List()[1].lowIlvl, "вкладка знает, что уровня предметов не хватает")
+	local row = RowOf(c.V, c.A)
+	T.ok(row.name:find(L.GROUPS_ILVL:format(60), 1, true), "в строке автора: " .. row.name)
+	T.ok(row.sub:find(L.GROUPS_FROM_ILVL:format(55), 1, true), "требование рядом с названием: " .. row.sub)
+	T.no(row.action, "кнопки «Записаться» нет")
+	T.ok(row.status:find(L.GROUPS_FROM_ILVL:format(55), 1, true), "вместо кнопки — требование")
+	local ok, why = c.V.ns.Groups.Apply(Key(c.A), { t = 0, h = 1, d = 0 })
+	T.no(ok)
+	T.eq(why, "ilvl")
+	T.eq(c.V.ns.Views.GroupWhy(why), L.GROUPS_WHY_ILVL)
+	-- Надел вещи получше — можно.
+	c.V.ilvl = 56
+	T.eq(RowOf(c.V, c.A).action, "apply")
+	T.ok(c.V.ns.Groups.Apply(Key(c.A), { t = 0, h = 1, d = 0 }, "лечу"))
+	w:Run(15)
+	local a = c.A.ns.Groups.Applicants()[1]
+	T.ok(a, "заявка дошла")
+	T.eq(a.ilvl, 56, "уровень предметов просящего")
+	T.ok(c.A.ns.Views.GroupApplicants()[1].sub:find(L.GROUPS_ILVL:format(56), 1, true), "в строке заявки")
+	-- Автор сменил снаряжение — отдельной правки нет, новый уровень уходит плановым повтором.
+	c.A.ilvl = 62
+	c.A:Fire("PLAYER_EQUIPMENT_CHANGED")
+	w:Run(30)
+	T.eq(Seen(c.V, c.A).ilvl, 60, "правки ради снаряжения нет")
+	w:Run(c.A.ns.Config.GROUPS_EVERY_MIN * 60)
+	T.eq(Seen(c.V, c.A).ilvl, 62, "новый уровень предметов автора — с повтором")
+	-- Перезагрузка: нужный уровень предметов и заявка с уровнем на месте.
+	local A = w:Reload(c.A)
+	T.eq(A.ns.Groups.Mine().minIlvl, 55)
+	T.eq(A.ns.Groups.Applicants()[1].ilvl, 56)
+	w:Run(60)
+	T.eq(Seen(c.V, A).minIlvl, 55, "после перезагрузки требование то же")
+end)
+
+T.test("groups: фильтры доски — моя роль и по уровню, группа с заявкой видна всегда", function()
+	local w, c = Build()
+	c.V.ilvl = 50
+	-- Карлу нужен лекарь, Арагорну — танк, и у Арагорна порог по уровню предметов.
+	T.ok(c.K.ns.Groups.Raise(Spec({ roles = { t = 0, h = 1, d = 0 }, min = 0 })))
+	T.ok(c.A.ns.Groups.Raise(Spec({ roles = { t = 1, h = 0, d = 0 }, min = 0, minIlvl = 55 })))
+	c.B.ns.Groups.SetRole("d", true)
+	T.ok(c.B.ns.Groups.Raise({ mode = "P", kind = "D", title = "", roles = c.B.ns.Groups.MyRoles() }))
+	w:Run(30)
+	local V = c.V.ns.Groups
+	local function Names(only)
+		local groups, players = V.List(nil, only)
+		local out = {}
+		for _, e in ipairs(groups) do out[#out + 1] = e.name end
+		table.sort(out)
+		return out, #players
+	end
+	T.same(Names(), { "Арагорн Светлый", "Карл Великий" }, "без фильтров — все")
+	T.same(Names({ role = true }), { "Арагорн Светлый", "Карл Великий" }, "без своих ролей фильтр ничего не скрывает")
+	V.SetRole("h", true)
+	local names, players = Names({ role = true })
+	T.same(names, { "Карл Великий" }, "только где ищут лекаря")
+	T.eq(players, 1, "ищущих группу фильтр не касается")
+	T.same(Names({ fit = true }), { "Карл Великий" }, "у Арагорна не хватает уровня предметов")
+	c.V.ilvl = 55
+	T.same(Names({ fit = true }), { "Арагорн Светлый", "Карл Великий" })
+	-- Группа, куда подана заявка, видна всегда.
+	T.ok(V.Apply(Key(c.A), { t = 1, h = 0, d = 0 }))
+	T.same(Names({ role = true }), { "Арагорн Светлый", "Карл Великий" }, "заявка к Арагорну — его группа видна")
+	-- Выбор фильтров запоминается на персонажа.
+	T.same(V.Only(), { role = false, fit = false })
+	V.SetOnly("role", true)
+	V.SetOnly("nope", true)
+	T.same(V.Only(), { role = true, fit = false })
+	local reloaded = w:Reload(c.V)
+	T.same(reloaded.ns.Groups.Only(), { role = true, fit = false }, "после перезагрузки")
+	T.same(reloaded.ns.Groups.MyRoles(), { t = 0, h = 1, d = 0 })
+end)
+
+T.test("groups pane: мой ilvl, поле «ilvl от» и фильтры доски", function()
+	local w, c = Build()
+	c.B.ilvl = 57
+	local L = c.B.ns.L
+	c.B.ns.UI.Toggle("groups")
+	local f = c.B.ns.GroupsPane.frames
+	T.ok(f.idle.ilvl:IsShown(), "свой уровень предметов виден")
+	T.eq(f.idle.ilvl.text:GetText(), L.GROUPS_MY_ILVL:format(57))
+	T.ok(Tip(c.B, f.idle.ilvl):find(L.GROUPS_MY_ILVL_TIP, 1, true), "подсказка")
+	c.B.ilvl = 59
+	c.B:Fire("PLAYER_EQUIPMENT_CHANGED")
+	T.eq(f.idle.ilvl.text:GetText(), L.GROUPS_MY_ILVL:format(59), "сменил снаряжение — число новое")
+
+	-- «ilvl от» — только у группы.
+	f.idle.player:Click()
+	T.no(f.form.ilvl:IsShown(), "у «ищу группу» поля нет")
+	f.form.cancel:Click()
+	f.idle.group:Click()
+	T.ok(f.form.ilvl:IsShown())
+	T.eq(f.form.ilvlLabel:GetText(), L.GROUPS_FIELD_ILVL)
+	f.form.name:SetText("Огненные Недра")
+	f.form.ilvl:SetText("55")
+	c.B:Hardware(function() f.form.submit:Click() end)
+	T.eq(c.B.ns.Groups.Mine().minIlvl, 55, "размещено с требованием")
+	w:Run(30)
+	T.eq(Seen(c.V, c.B).minIlvl, 55, "требование дошло")
+	f.own.edit:Click()
+	T.eq(f.form.ilvl:GetText(), "55", "в правке поле заполнено")
+	f.form.cancel:Click()
+
+	-- Фильтры доски у Веры: у неё уровня предметов нет — «По уровню» скрывает группу Бориса.
+	c.V.ns.UI.Toggle("groups")
+	local g = c.V.ns.GroupsPane.frames
+	T.eq(#g.only, 2, "два фильтра")
+	T.ok(BoardRow(c.V, c.B), "объявление на доске")
+	T.ok(Tip(c.V, g.only[2]):find(L.GROUPS_FILTER_FIT_TIP, 1, true), "подсказка фильтра")
+	g.only[2]:Click()
+	T.ok(c.V.ns.Groups.Only().fit)
+	T.ok(g.only[2].on:IsShown(), "фильтр отмечен")
+	T.no(BoardRow(c.V, c.B), "скрыто фильтром по уровню")
+	g.only[2]:Click()
+	T.no(g.only[2].on:IsShown())
+	T.ok(BoardRow(c.V, c.B), "снова видно")
+	NoErrors(c.B, "автор")
+	NoErrors(c.V, "зритель")
+end)
