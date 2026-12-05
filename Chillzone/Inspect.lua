@@ -221,5 +221,5 @@ ns.On("LOGIN", function()
 		for key, at in pairs(served) do
 			if now - at >= C.INSPECT_SERVE_GAP then served[key] = nil end
 		end
-	end)
+	end, true) -- без разброса: лишний math.random при входе сдвигает случайность клиента
 end)

@@ -514,7 +514,12 @@ function Comm.Dispatch(msg, sender, dist, ctx)
 				msg, kind, ctx.wrapped = card, "W1", true
 			else
 				local wish = Codec.UnwrapWish(msg)
-				if wish then msg, kind, ctx.wrapped = wish, "V1", true end
+				if wish then
+					msg, kind, ctx.wrapped = wish, "V1", true
+				else
+					local raid = Codec.UnwrapRaid(msg)
+					if raid then msg, kind, ctx.wrapped = raid, "G2", true end
+				end
 			end
 		end
 	end

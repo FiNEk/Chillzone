@@ -829,9 +829,120 @@ local function OwnEntry()
 	}
 end
 
--- Строки доски: { header = текст } перед разделом и записи GroupRow. kind — только этот вид
--- мест (nil — все), only — фильтры групп (Groups.Only). Второе значение — сколько объявлений
--- всего, без учёта фильтров.
+-- Расписание рейдов (Raids.lua). Время сбора — серверное, показывается по часам игрока.
+-- Номер дня по местному календарю: разница двух — сколько суток между датами.
+local function DayNumber(t)
+	return math.floor(time({ year = t.year, month = t.month, day = t.day, hour = 12 }) / 86400)
+end
+
+-- Сколько суток от сегодня до дня, в который приходится start (по часам игрока).
+function Views.RaidDay(start)
+	return DayNumber(date("*t", start)) - DayNumber(date("*t", ns.ServerTime()))
+end
+
+-- Когда сбор: «Сегодня, 20:00», «Завтра, 20:00», «Сб 14.12, 20:00».
+function Views.RaidWhen(start)
+	local t, diff = date("*t", start), Views.RaidDay(start)
+	local day
+	if diff == 0 then
+		day = L.RAIDS_TODAY
+	elseif diff == 1 then
+		day = L.RAIDS_TOMORROW
+	elseif diff == -1 then
+		day = L.RAIDS_YESTERDAY
+	else
+		day = L.RAIDS_DATE:format(L.RAIDS_WEEKDAY[t.wday], t.day, t.month)
+	end
+	return L.RAIDS_WHEN:format(day, t.hour, t.min)
+end
+
+-- Сколько до сбора: «через 40 мин», «через 3 ч», «через 2 дн.»; сбор прошёл — «идёт».
+function Views.RaidIn(start)
+	local left = start - ns.ServerTime()
+	if left <= 0 then return L.RAIDS_STARTED end
+	if left < 3600 then return L.RAIDS_IN_MIN:format(math.max(1, math.ceil(left / 60))) end
+	if left < 86400 then return L.RAIDS_IN_HOUR:format(math.floor(left / 3600)) end
+	return L.RAIDS_IN_DAY:format(math.floor(left / 86400))
+end
+
+-- Почему не получилось запланировать рейд.
+function Views.RaidWhy(why, arg)
+	if why == "nocert" then return ns.Security.NotReadyReason() end
+	if why == "wait" then return L.RAIDS_WHY_WAIT:format(arg or 0) end
+	return rawget(L, "RAIDS_WHY_" .. tostring(why):upper()) or L.GROUPS_WHY_FAILED
+end
+
+local function RaidTip(e, own)
+	return function(tt)
+		tt:AddLine(Views.Name(e.name, e.class))
+		local who = Codec.Plain(e.guild)
+		if e.level and e.level > 0 then who = who .. ", " .. L.TIP_LEVEL:format(e.level) end
+		if e.class and L.CLASS[e.class] then who = who .. ", " .. L.CLASS[e.class] end
+		tt:AddLine(who, 0.8, 0.8, 0.8)
+		tt:AddLine(" ")
+		tt:AddLine(e.title, 1, 1, 1, true)
+		tt:AddLine(L.RAIDS_TIP_WHEN:format(Views.RaidWhen(e.start), Views.RaidIn(e.start)), 1, 0.82, 0)
+		local need = ns.Groups.RoleText(e.roles, true)
+		tt:AddLine(need ~= "" and L.GROUPS_TIP_NEED:format(need) or L.GROUPS_TIP_NEED_ANY, 1, 0.82, 0, true)
+		tt:AddLine(L.GROUPS_TIP_SIZE:format(e.size, e.cap), 0.8, 0.8, 0.8)
+		if e.min > 0 then tt:AddLine(L.GROUPS_TIP_MIN:format(e.min), 0.8, 0.8, 0.8) end
+		if (e.minIlvl or 0) > 0 then tt:AddLine(L.GROUPS_TIP_MIN_ILVL:format(e.minIlvl), 0.8, 0.8, 0.8) end
+		if e.note ~= "" then tt:AddLine(e.note, 0.8, 0.8, 0.8, true) end
+		local save = not own and ns.Raids.SaveState(e)
+		if save then tt:AddLine(L["RAIDS_SAVE_" .. save:upper() .. "_TIP"], 1, 0.6, 0.2, true) end
+		tt:AddLine(own and L.RAIDS_TIP_OPEN or L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
+		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
+	end
+end
+
+-- Рейд на доске: когда сбор, куда, кого ищем; справа — сохранение или сколько до сбора.
+local function RaidRow(e, own)
+	local level = (e.level and e.level > 0) and (", " .. e.level) or ""
+	local row = {
+		key = e.key, e = e, own = own, raid = true,
+		name = Views.Name(e.name, e.class) .. "  " .. GREY .. Codec.Plain(e.guild) .. level .. "|r",
+		tip = RaidTip(e, own),
+	}
+	local levels = ns.Groups.Needs(e.title, e.min, e.minIlvl)
+	levels = levels ~= "" and (GREY .. " (" .. levels .. ")|r") or ""
+	local note = e.note ~= "" and (GREY .. " — " .. e.note .. "|r") or ""
+	row.sub = GOLD .. Views.RaidWhen(e.start) .. "|r  " .. WHITE .. e.title .. "|r" .. levels .. note
+	local need = Views.GroupRoles(e.roles, true)
+	row.right = need ~= "" and need or (GREY .. L.GROUPS_NEED_ANY .. "|r")
+	row.detail = e.size .. "/" .. e.cap
+	local short, low = ns.Raids.Fits(e)
+	local save = not own and ns.Raids.SaveState(e)
+	if own then
+		row.status = GOLD .. L.RAIDS_YOURS .. "|r"
+	elseif save == "in" then
+		row.status = GREEN .. L.RAIDS_SAVE_IN .. "|r"
+	elseif save == "other" then
+		row.status = ORANGE .. L.RAIDS_SAVE_OTHER .. "|r"
+	elseif short then
+		row.status = ORANGE .. L.GROUPS_NEED_LEVEL:format(e.min) .. "|r"
+	elseif low then
+		row.status = ORANGE .. L.GROUPS_FROM_ILVL:format(e.minIlvl) .. "|r"
+	else
+		row.status = GREY .. Views.RaidIn(e.start) .. "|r"
+	end
+	return row
+end
+
+-- Мой рейд в том же виде, в каком его видят остальные.
+local function OwnRaid()
+	local mine = ns.Raids.Mine()
+	if not mine then return nil end
+	local _, class = UnitClass("player")
+	return {
+		key = ns.myKey, name = U.Display(ns.me), guild = mine.guild or ns.MyGuild() or "", class = class,
+		level = UnitLevel("player") or 0, id = mine.id, start = mine.start, title = mine.title, note = mine.note,
+		roles = mine.roles, size = ns.Raids.Size(), cap = mine.cap, min = mine.min, minIlvl = mine.minIlvl, lock = mine.lock,
+	}
+end
+
+-- Строки доски: { header = текст } перед разделом и записи GroupRow и RaidRow. kind — только этот
+-- вид мест (nil — все; расписание рейдов — при nil и «Рейды»), only — фильтры групп (Groups.Only).
+-- Второе значение — сколько объявлений и рейдов всего, без учёта фильтров.
 function Views.GroupRows(kind, only)
 	local groups, players = ns.Groups.List(kind, only)
 	local own = OwnEntry()
@@ -846,7 +957,17 @@ function Views.GroupRows(kind, only)
 	end
 	Section(groups, "G", L.GROUPS_SECTION_GROUPS)
 	Section(players, "P", L.GROUPS_SECTION_PLAYERS)
-	return rows, ns.Groups.Count()
+	-- Расписание — после тех, кто собирается сейчас: оно на дни вперёд.
+	if not kind or kind == "R" then
+		local raids, mine = ns.Raids.List(only), OwnRaid()
+		local n = #raids + (mine and 1 or 0)
+		if n > 0 then
+			rows[#rows + 1] = { header = L.RAIDS_SECTION:format(n) }
+			if mine then rows[#rows + 1] = RaidRow(mine, true) end
+			for _, e in ipairs(raids) do rows[#rows + 1] = RaidRow(e, false) end
+		end
+	end
+	return rows, ns.Groups.Count() + ns.Raids.Count()
 end
 
 -- Заявки ко мне по разделам Views.APPLICANT_SECTIONS: сначала новые (их число горит кружком у

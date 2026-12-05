@@ -1591,11 +1591,14 @@ function S.Open(wire, sender, done, viaGuild, quiet)
     if (kind ~= "M1" and kind ~= "R1" and kind ~= "G1") or not guild or not U.IsMemberGuild(guild) then return false end
     -- Объявление в конверте строки чата (Codec.WrapGroup) — то же объявление о группе.
     local group = kind == "G1" or (kind == "M1" and ns.Codec.UnwrapGroup(inner) ~= nil)
+    -- Рейд из расписания (Codec.WrapRaid) живёт до своего начала и чуть дольше: его подписанный пакет
+    -- репортёр отдаёт вошедшим, пока автор не в игре. Порядок пакетов автора помнит Raids.lua.
+    local raid = kind == "M1" and ns.Codec.UnwrapRaid(inner) ~= nil
     -- Объявление о группе живёт до следующего повтора автора: его же пакет репортёр отдаёт
     -- вошедшим позже. Порядок пакетов автора и снятые объявления помнит Groups.lua, поэтому
     -- отметок повтора строк чата (replay) у объявлений нет: иначе после /reload читатель не
     -- принял бы ответ репортёра на GQ.
-    local keep = group and C.GROUPS_WINDOW or kind == "M1" and C.CHAT_DEDUPE or C.TOTAL_KEEP
+    local keep = raid and C.RAIDS_KEEP or group and C.GROUPS_WINDOW or kind == "M1" and C.CHAT_DEDUPE or C.TOTAL_KEEP
     local function Check(c)
         local now = ns.ServerTime()
         if not c or not c.approvedRoot or not Current(c) or U.GuildKey(guild) ~= U.GuildKey(c.guild) or stamp > now + 30
@@ -1625,7 +1628,7 @@ function S.Open(wire, sender, done, viaGuild, quiet)
             if not Budget("a:" .. c.key, C.AUTH_AUTHOR_PER_MIN) then return end
             local id = c.public .. ":" .. c.key .. ":" .. seq
             local later = ns.ServerTime()
-            if kind == "M1" and not group then
+            if kind == "M1" and not group and not raid then
                 if replay[id] and (replay[id].signature ~= signature or not openedHere[id]) then return end
                 local used = 0
                 for _, entry in pairs(replay) do if later - entry.at <= C.CHAT_DEDUPE then used = used + 1 end end

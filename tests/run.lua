@@ -42,7 +42,7 @@ local SUITES = {
 	"test_minimap",
 	"test_online",
 	"test_groups",
-	"test_trust_catalog", "test_crafters", "test_window", "test_wishes", "test_realm", "test_inspect",
+	"test_trust_catalog", "test_crafters", "test_window", "test_wishes", "test_realm", "test_inspect", "test_raids",
 }
 
 for _, name in ipairs(SUITES) do

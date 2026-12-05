@@ -11,6 +11,8 @@
 --
 -- Осмотр снаряжения (InspectPane) встаёт на место правой панели: Shift+щелчок по строке доски или
 -- заявки, значок в строке заявки, щелчок по своему уровню предметов. Закрылся — панель прежняя.
+-- Так же встаёт расписание рейдов (RaidsPane): форма рейда и свой рейд — кнопкой «Запланировать
+-- рейд» или «Мой рейд» и щелчком по своему рейду на доске. Осмотр — поверх рейда.
 --
 -- Заявки к своей группе разложены по разделам (Views.GroupApplicants): новые, записанные,
 -- приглашённые. «Записать» занимает место без приглашения; «Позвать» и «Позвать всех» в заголовке
@@ -43,9 +45,9 @@ local listW, sideX = LIST_W, SIDE_X -- доска и правая панель �
 local function TextW() return listW - 6 - ACTION_W - INFO_W - 16 end
 
 local pane, list, listChild, empty, side, divider
-local idle, form, own, picker, inspect
+local idle, form, own, picker, inspect, raids
 local rows, filters, applicantRows, sectionRows, pickerRows = {}, {}, {}, {}, {}
-local onlyChips, kindsRight = {}, 0 -- фильтры «Моя роль» и «По уровню»; где кончаются виды мест
+local onlyChips, kindsRight = {}, 0 -- фильтры «Моя роль» и «Подхожу»; где кончаются виды мест
 local filter -- вид мест или nil — все
 local editing -- "G" или "P", пока открыта форма
 local picking = false -- открыт список занятий игры: он показан вместо формы
@@ -226,6 +228,20 @@ local function Shift()
 	return IsShiftKeyDown ~= nil and IsShiftKeyDown() and true or false
 end
 
+-- Детали для панели рейдов (RaidsPane.lua): тот же вид, что у формы объявления.
+Pane.UI = {
+	FS = FS, Label = Label, Tip = Tip, TipText = TipText, TextTip = TextTip, Button = Button, Chip = Chip,
+	Mark = Mark, PlaceRow = PlaceRow, Input = Input, Stepper = Stepper, Whisper = Whisper, Inspect = Inspect,
+	Shift = Shift,
+}
+
+-- Кнопка рейда: свой рейд или новый. Видна автору рейда и тем, кто может планировать.
+local function RaidButton(b)
+	local mine = ns.Raids.Mine() ~= nil
+	b:SetShown(mine or ns.Raids.CanPlan())
+	b:SetText(mine and L.RAIDS_MINE_BUTTON or L.RAIDS_PLAN)
+end
+
 ---------------------------------------------------------------------------
 -- Доска
 ---------------------------------------------------------------------------
@@ -283,6 +299,8 @@ local function Row(i)
 		if not it then return end
 		if Shift() then
 			ns.SafeCall("groups: inspect", Inspect, it.e)
+		elseif it.raid and it.own then
+			ns.SafeCall("groups: my raid", ns.RaidsPane.Open)
 		elseif not it.own then
 			ns.SafeCall("groups: whisper", Whisper, it.e.name)
 		end
@@ -465,7 +483,11 @@ local function BuildIdle()
 	player:SetPoint("TOPLEFT", 0, -90)
 	local about = Label(idle, 0, 126, L.GROUPS_IDLE_HINT, "GameFontDisableSmall")
 	about:SetWidth(SIDE_W)
-	idle.group, idle.player = group, player
+	-- Расписание рейдов — внизу панели: оно на дни вперёд.
+	local raid = Button(idle, L.RAIDS_PLAN, SIDE_W, "raid", function() ns.RaidsPane.Open() end)
+	raid:SetPoint("BOTTOMLEFT", 0, 2)
+	TextTip(raid, L.RAIDS_PLAN, L.RAIDS_PLAN_TIP)
+	idle.group, idle.player, idle.raid = group, player, raid
 end
 
 ---------------------------------------------------------------------------
@@ -797,6 +819,11 @@ local function BuildOwn()
 	own = CreateFrame("Frame", nil, side)
 	own:SetAllPoints(side)
 	own.title = Label(own, 0, 4, nil, "GameFontNormal")
+	own.title:SetWidth(SIDE_W - 154)
+	own.raid = Button(own, L.RAIDS_PLAN, 150, "raid", function() ns.RaidsPane.Open() end)
+	own.raid:SetHeight(20)
+	own.raid:SetPoint("TOPRIGHT", 0, 0)
+	TextTip(own.raid, L.RAIDS_PLAN, L.RAIDS_PLAN_TIP)
 	-- Название — одной строкой, примечание — не больше двух: ниже стоят роли и заявки.
 	own.name = Label(own, 0, 26, nil, "GameFontHighlight")
 	own.name:SetWidth(SIDE_W)
@@ -935,12 +962,19 @@ end
 local function RenderSide()
 	-- Осмотр закрывает собой панель, а форма, список занятий и черновик под ним остаются.
 	if ns.InspectPane.Target() then
-		for _, f in ipairs({ idle, form, picker, own }) do f:Hide() end
+		for _, f in ipairs({ idle, form, picker, own, raids }) do f:Hide() end
 		inspect:Show()
 		ns.InspectPane.Render()
 		return
 	end
 	inspect:Hide()
+	if ns.RaidsPane.Shown() then
+		for _, f in ipairs({ idle, form, picker, own }) do f:Hide() end
+		raids:Show()
+		ns.RaidsPane.Render()
+		return
+	end
+	raids:Hide()
 	local mine = Groups.Mine()
 	local state = editing and "form" or (mine and "own" or "idle")
 	if state ~= "form" and picking then ClosePicker() end
@@ -950,6 +984,7 @@ local function RenderSide()
 	picker:SetShown(state == "form" and picking)
 	own:SetShown(state == "own")
 	if state == "idle" then
+		RaidButton(idle.raid)
 		MarkRoles(idle.roles)
 		local ilvl = Groups.MyIlvl()
 		idle.ilvl.text:SetText(L.GROUPS_MY_ILVL:format(ilvl))
@@ -959,6 +994,7 @@ local function RenderSide()
 	elseif state == "form" then
 		RenderForm()
 	else
+		RaidButton(own.raid)
 		RenderOwn(mine)
 	end
 end
@@ -975,10 +1011,11 @@ function Pane.Build(parent)
 	BuildOwn()
 	BuildPicker()
 	inspect = ns.InspectPane.Build(side, SIDE_W, function() Pane.Render() end)
+	raids = ns.RaidsPane.Build(side, SIDE_W, function() Pane.Render() end)
 	Pane.frames.pane, Pane.frames.rows, Pane.frames.filters, Pane.frames.only = pane, rows, filters, onlyChips
 	Pane.frames.idle, Pane.frames.form, Pane.frames.own, Pane.frames.picker = idle, form, own, picker
 	Pane.frames.applicants, Pane.frames.sections, Pane.frames.pickerRows = applicantRows, sectionRows, pickerRows
-	Pane.frames.list, Pane.frames.side, Pane.frames.inspect = list, side, inspect
+	Pane.frames.list, Pane.frames.side, Pane.frames.inspect, Pane.frames.raids = list, side, inspect, raids
 	pane:Hide()
 	return pane
 end
@@ -1025,6 +1062,7 @@ function Pane.Hide()
 	if not pane or not pane:IsShown() then return end
 	CloseForm()
 	ns.InspectPane.Close(true)
+	ns.RaidsPane.Close(true)
 	pane:Hide()
 end
 

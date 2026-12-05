@@ -647,7 +647,10 @@ local function Env(c)
 	env.debugprofilestop = function() return os.clock() * 1000 end
 	env.GetTime = function() return w.now end
 	env.GetServerTime = function() return SERVER0 + math.floor(w.now) + (c.clockSkew or 0) end
-	env.time = env.GetServerTime
+	env.time = function(t)
+		if type(t) == "table" then return os.time(t) end
+		return env.GetServerTime()
+	end
 	env.date = os.date
 	-- Настройки игры клиента: c.cvars = { showTimestamps = "%H:%M " } и т. п.
 	env.GetCVar = function(name) return c.cvars and c.cvars[name] end
@@ -713,6 +716,24 @@ local function Env(c)
 	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
 	env.GetInventoryItemID = function(unit, slot) return unit == "player" and c.gear and c.gear[slot] or nil end
 	env.GetCurrentRegion = function() return c.region or 3 end
+	-- Сохранения в рейдах: c.saves = { { name, id, instance, progress, total, locked } }; ответ игры на
+	-- RequestRaidInfo — событие UPDATE_INSTANCE_INFO. c.instance = { name, id } — подземелье, где игрок.
+	env.GetNumSavedInstances = function() return c.saves and #c.saves or 0 end
+	env.GetSavedInstanceInfo = function(i)
+		local s = c.saves and c.saves[i]
+		if not s then return nil end
+		return s.name, s.id, s.reset or 86400, 9, s.locked ~= false, false, 0, true, 40, "40 игроков", s.total or 10,
+			s.progress or 0, false, s.instance or 409
+	end
+	env.RequestRaidInfo = function()
+		c.raidInfoAsks = (c.raidInfoAsks or 0) + 1
+		w:Schedule(w.now + 0.2, function() c:Fire("UPDATE_INSTANCE_INFO") end, c)
+	end
+	env.GetInstanceInfo = function()
+		local i = c.instance
+		if not i then return c.zone or "", "none", 0, "", 0, 0, false, 0 end
+		return i.name, "raid", 9, "40 игроков", 40, 0, false, i.id or 409
+	end
 	env.issecretvalue = function() return false end
 	-- Ключ сообщения игры по его типу; тест задаёт свой c.gameMessages.
 	env.GetGameMessageInfo = function(kind) return c.gameMessages and c.gameMessages[kind] end
@@ -1160,7 +1181,7 @@ function World:Client(opts)
 	c.ns = {}
 	for _, f in ipairs(T.tocFiles()) do
 		if (not f:find("^libs/") or f == "libs/Ed25519.lua")
-			and not (opts.legacy and (f == "Issuers.lua" or f == "IssuerRevocations.lua" or f == "UnionAuthority.lua" or f == "TrustCatalog.lua" or f == "Online.lua" or f == "Pull.lua" or f == "Channel.lua" or f == "Groups.lua" or f == "Crafters.lua" or f == "Wishes.lua")) then
+			and not (opts.legacy and (f == "Issuers.lua" or f == "IssuerRevocations.lua" or f == "UnionAuthority.lua" or f == "TrustCatalog.lua" or f == "Online.lua" or f == "Pull.lua" or f == "Channel.lua" or f == "Groups.lua" or f == "Raids.lua" or f == "Crafters.lua" or f == "Wishes.lua")) then
 			if opts.legacy and (f == "Config.lua" or f == "Util.lua" or f == "Security.lua" or f == "Relay.lua" or f == "Census.lua") then
 				local chunk = assert(loadfile(T.ROOT .. "/tests/legacy/0.9/" .. f))
 				setfenv(chunk, c.env)("Chillzone", c.ns)

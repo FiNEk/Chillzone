@@ -51,6 +51,24 @@
 --         GA~id~fp~guild~class~level~t.h.d~note[~ilvl] (заявка; ilvl — средний уровень надетых
 --         предметов, после 0.20.1, прежние версии его не читают) · GW~id (отзыв) · GR~id~A|I|D
 --         (ответ: записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
+-- Расписание рейдов (Raids.lua, после 0.20.1):
+--         G2~R~id~guild~class~level~start~size~cap~t.h.d~min~imin~title~note[~lock] ·
+--         G2~X~id~guild (рейд отменён)
+--           id     серверное время, когда рейд запланирован: по нему заявка находит рейд
+--           start  серверное время начала, десятичное
+--           size   сколько уже записано вместе с автором, cap — сколько всего мест
+--           t.h.d  сколько ещё нужно танков, лекарей и бойцов; min и imin — уровень и уровень
+--                  предметов от (0 — любой)
+--           title  и note — свободный текст автора без "~" и "|"
+--           lock   сохранение автора в этом рейде: инстанс:номер:убито:всего (номер инстанса и
+--                  номер сохранения игры), пусто — сохранения нет. Номер игроку не показывается:
+--                  по нему клиент видит, в этом ли рейде он сам сохранён.
+--         Идёт, как карточка мастера, только в конверте строки чата M1~A~guild~G2~..., подписанном
+--         как M1: S1 по GUILD своей гильдии и через реле (режим P). Реле, репортёры и чат 0.20.1 и
+--         старше пересылают его и молча отбрасывают. Подписать рейд может только глава, офицер или
+--         связной (роль в сертификате подписи).
+--         GS~<S1 с конвертом G2> по GUILD — сохранённый рейд в ответ на GQ: его отдаёт репортёр,
+--         пока автор не в игре. Подпись проверяется как у пакета автора.
 -- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
 --         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
 --         EL~class~level~ilvl~slot:item,...
@@ -846,6 +864,95 @@ function Codec.DecodeGear(s)
 	end
 	ilvl = tonumber(ilvl)
 	return { class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items }
+end
+
+---------------------------------------------------------------------------
+-- Расписание рейдов (Raids.lua): рейд G2 в конверте строки чата и сохранённый рейд GS.
+---------------------------------------------------------------------------
+Codec.RAID_LOCK_MAX = 999999999999 -- номер сохранения игры: до двенадцати цифр
+
+local function lockNum(v, max)
+	local n = type(v) == "string" and v:find("^%d+$") and #v <= 12 and tonumber(v) or nil
+	return n and n <= max and n or nil
+end
+
+-- Сохранение: { instance, id, progress, total } строкой "инстанс:номер:убито:всего" или "".
+function Codec.EncodeRaidLock(lock)
+	if type(lock) ~= "table" then return "" end
+	local id = tonumber(lock.id)
+	if not id or id < 1 or id > Codec.RAID_LOCK_MAX or id ~= floor(id) then return "" end
+	return ("%d:%.0f:%d:%d"):format(bounded(lock.instance, 0, 9999999), id, bounded(lock.progress, 0, 99),
+		bounded(lock.total, 0, 99))
+end
+
+function Codec.DecodeRaidLock(s)
+	local instance, id, progress, total = (type(s) == "string" and s or ""):match("^(%d+):(%d+):(%d+):(%d+)$")
+	id = lockNum(id, Codec.RAID_LOCK_MAX)
+	if not id or id < 1 then return nil end
+	return { instance = lockNum(instance, 9999999) or 0, id = id, progress = bounded(progress, 0, 99), total = bounded(total, 0, 99) }
+end
+
+-- r: { mode, id, guild, class, level, start, size, cap, roles = { t, h, d }, min, minIlvl, title, note,
+-- lock }. nil — нет номера, начала, гильдии или (у рейда) названия. Примечание укорачивается, чтобы
+-- всё уместилось в 255 байт.
+function Codec.EncodeRaid(r)
+	local guild = clean(r.guild)
+	local id = groupId(tostring(floor(tonumber(r.id) or 0)))
+	if not id or guild == "" or LongGuild(guild) then return nil end
+	if r.mode == "X" then return ("G2~X~%d~%s"):format(id, guild) end
+	if r.mode ~= "R" then return nil end
+	local start = groupId(tostring(floor(tonumber(r.start) or 0)))
+	local title = Codec.GroupText(r.title, Codec.GROUP_TITLE)
+	if not start or title == "" then return nil end
+	local head = ("G2~R~%d~%s~%s~%d~%d~%d~%d~%s~%d~%d~"):format(id, guild, classCode(r.class), bounded(r.level, 0, 255),
+		start, bounded(r.size, 1, Codec.GROUP_CAP), bounded(r.cap, 2, Codec.GROUP_CAP), encRoles(r.roles),
+		bounded(r.min, 0, 255), ilvlOf(r.minIlvl))
+	local lock = Codec.EncodeRaidLock(r.lock)
+	local tail = lock ~= "" and ("~" .. lock) or ""
+	local note = Codec.GroupText(r.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #tail))
+	return head .. title .. "~" .. note .. tail
+end
+
+-- Таблица как у EncodeRaid или nil. Испорченное сохранение отбрасывается, рейд остаётся; поля после
+-- сохранения не мешают: их добавят следующие версии.
+function Codec.DecodeRaid(s)
+	if type(s) ~= "string" or #s > 255 then return nil end
+	local mode, rawId, rest = s:match("^G2~([RX])~(%d+)~(.+)$")
+	local id = groupId(rawId)
+	if not id then return nil end
+	if mode == "X" then
+		local guild = rest:match("^([^~|]+)")
+		if not guild or LongGuild(guild) then return nil end
+		return { mode = "X", id = id, guild = guild }
+	end
+	local guild, class, level, rawStart, size, cap, t, h, d, min, imin, title, note, after = rest:match(
+		"^([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d+)~(%d%d?)~(%d%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)~([^~]*)()")
+	if not guild or LongGuild(guild) then return nil end
+	local start = groupId(rawStart)
+	title = Codec.GroupText(title, Codec.GROUP_TITLE)
+	if not start or title == "" then return nil end
+	local minIlvl = ilvlOf(imin)
+	return {
+		mode = "R", id = id, guild = guild, class = classFile(class), level = bounded(level, 0, 255), start = start,
+		size = bounded(size, 1, Codec.GROUP_CAP), cap = bounded(cap, 2, Codec.GROUP_CAP), roles = decRoles(t, h, d),
+		min = bounded(min, 0, 255), minIlvl = minIlvl > 0 and minIlvl or nil, title = title,
+		note = Codec.GroupText(note, Codec.GROUP_NOTE), lock = Codec.DecodeRaidLock(rest:match("^~([^~]*)", after)),
+	}
+end
+
+-- Рейд в конверте строки чата: M1~A~guild~<G2 целиком>, как Codec.WrapCraft. Реле, репортёры и чат
+-- 0.20.1 и старше пересылают его как строку и молча отбрасывают (третье поле не номер).
+function Codec.WrapRaid(msg)
+	local guild = type(msg) == "string" and #msg <= 255 and msg:match("^G2~[RX]~%d+~([^~|]+)")
+	if not guild then return nil end
+	return "M1~A~" .. guild .. "~" .. msg
+end
+
+-- Вложенное G2 и гильдия или nil: это не конверт рейда.
+function Codec.UnwrapRaid(s)
+	local guild, msg = (type(s) == "string" and s or ""):match("^M1~A~([^~|]+)~(G2~.+)$")
+	if not guild or #msg > 255 or msg:match("^G2~[RX]~%d+~([^~|]+)") ~= guild then return nil end
+	return msg, guild
 end
 
 ---------------------------------------------------------------------------

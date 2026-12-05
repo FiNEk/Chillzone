@@ -37,7 +37,7 @@
 -- Уровень предметов (ilvl) — средний по надетым, его называет игра (GetAverageItemLevel). Он идёт
 -- хвостовым полем в G1 и GA, а у группы ещё и нужный уровень предметов: это слова автора и
 -- просящего, как класс и уровень. Клиенты 0.20.1 и старше поля не читают, заявки от них приходят
--- без ilvl. Фильтры доски («Моя роль», «По уровню») — только на этом клиенте, по сети не идут.
+-- без ilvl. Фильтры доски («Моя роль», «Подхожу») — только на этом клиенте, по сети не идут.
 local ADDON, ns = ...
 
 local U = ns.Util
@@ -99,6 +99,7 @@ end
 local function Leading()
 	return not InGroup() or ((UnitIsGroupLeader and UnitIsGroupLeader("player")) and true or false)
 end
+Groups.Leading = Leading
 
 local function Me()
 	local _, class = UnitClass("player")
@@ -137,6 +138,7 @@ local function MemberKeys()
 	end
 	return out
 end
+Groups.MemberKeys = MemberKeys
 
 -- Сколько записано ко мне, считая позванных.
 local function Signed()
@@ -398,6 +400,7 @@ local function RoomForMe(e, roles)
 	end
 	return false
 end
+Groups.RoomForMe = RoomForMe
 
 -- Объявления для вкладки: группы и игроки, новые сверху. kind — только этот вид мест, only —
 -- фильтры групп как у Groups.Only (игроков они не касаются; группа с моей заявкой видна всегда).
@@ -890,6 +893,7 @@ local function GameInvite(name)
 	end
 	return true
 end
+Groups.GameInvite = GameInvite
 
 -- Звать можно одиночке или лидеру: приглашение из чужой группы игра не пропустит.
 local function CanCall()
@@ -1039,6 +1043,7 @@ end
 
 ns.Comm.On("GQ", function(_, sender, dist)
 	if dist ~= "GUILD" or ns.IsMe(sender) or not ns.IsMember() then return end
+	ns.Fire("GROUPS_ASKED", sender) -- расписание рейдов (Raids.lua) отвечает тому же запросу
 	local now = ns.Now()
 	-- Своё объявление — тем же пакетом: у видевших его проверка подписи уже в кэше.
 	if mine and myWire and now - lastServeMine >= C.GROUPS_SERVE_GAP then
