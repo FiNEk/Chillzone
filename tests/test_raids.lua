@@ -113,6 +113,26 @@ local function Type(box, text)
 	if fn then fn(box, true) end
 end
 
+-- Клетка календаря формы рейда на день off от сегодня: в другом месяце — стрелкой к нему.
+local function Day(rp, off)
+	local function Find()
+		for _, cell in ipairs(rp.form.cells) do
+			if cell:IsShown() and cell.day == off then return cell end
+		end
+	end
+	local cell = Find()
+	if not cell then
+		rp.form.next:Click()
+		cell = Find()
+	end
+	if not cell then
+		rp.form.prev:Click()
+		rp.form.prev:Click()
+		cell = Find()
+	end
+	return cell
+end
+
 -- Вышел из игры: в ростере гильдии он остаётся, как в игре. Вернулся — /reload с теми же сохранениями.
 local function Away(w, cl)
 	cl:Logout()
@@ -468,9 +488,9 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.eq(rp.form.need.h:GetText(), "8")
 	T.eq(rp.form.need.d:GetText(), "28")
 	T.ok(rp.form.seats:GetText():find(L.RAIDS_NEED_SEATS:format(39, 39), 1, true))
-	-- Подписи дней — день недели и число по часам игрока.
+	-- В календаре — числа дней по часам игрока.
 	local t = os.date("*t", c.K.ns.ServerTime() + 2 * 86400)
-	T.eq(rp.form.days[3].label:GetText(), L.RAIDS_DAY_CHIP:format(L.RAIDS_WEEKDAY[t.wday], t.day))
+	T.eq(Day(rp, 2).label:GetText(), tostring(t.day))
 	-- Без названия не уходит.
 	rp.form.submit:Click()
 	T.eq(#c.K.ns.Raids.Mine(), 0)
@@ -481,7 +501,7 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	rp.form.submit:Click()
 	T.eq(#c.K.ns.Raids.Mine(), 0)
 	T.eq(c.K:Saw(L.RAIDS_WHY_TIME), 1)
-	rp.form.days[3]:Click()
+	Day(rp, 2):Click()
 	rp.form.hour:SetText("21")
 	rp.form.minute:SetText("30")
 	-- Десять мест: состав подставляется под них.
@@ -552,7 +572,7 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.ok(rp.form:IsShown())
 	T.eq(rp.form.title:GetText(), L.RAIDS_FORM_NEW)
 	rp.form.name:SetText("Огненные Недра")
-	rp.form.days[5]:Click()
+	Day(rp, 4):Click()
 	rp.form.submit:Click()
 	T.eq(#c.K.ns.Raids.Mine(), 2)
 	T.eq(rp.view.name:GetText(), "Огненные Недра")
@@ -623,6 +643,124 @@ T.test("raids pane: офицер планирует рейд из формы, р
 	T.no(RaidRow(c.V, c.K, "Логово Ониксии"), "отменён у Веры")
 	T.ok(RaidRow(c.V, c.K, "Огненные Недра"))
 	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
+T.test("raids pane: календарь на месяц, колесо и стрелки у часов и минут", function()
+	local _, c = Build()
+	local L = c.K.ns.L
+	c.K.ns.UI.Toggle("groups")
+	local f, rp = c.K.ns.GroupsPane.frames, c.K.ns.RaidsPane.frames
+	f.idle.raid:Click()
+	local form = rp.form
+	local now = os.date("*t", c.K.ns.ServerTime())
+	local function DateOf(off) return os.date("*t", os.time({ year = now.year, month = now.month, day = now.day + off, hour = 12 })) end
+	local function Title(d) return L.RAIDS_MONTH_TITLE:format(L.RAIDS_MONTH[d.month], d.year) end
+	local function Picked()
+		for _, cell in ipairs(form.cells) do
+			if cell:IsShown() and cell.on:IsShown() then return cell end
+		end
+	end
+	-- Открыт месяц выбранного дня.
+	local picked = Picked()
+	T.ok(picked, "выбранный день отмечен")
+	T.eq(form.month:GetText(), Title(DateOf(picked.day)))
+	if form.month:GetText() ~= Title(now) then form.prev:Click() end
+	T.eq(form.month:GetText(), Title(now), "месяц сегодняшнего дня")
+	-- Неделя с понедельника: первое число — в столбце своего дня недели.
+	local first, lead = os.date("*t", os.time({ year = now.year, month = now.month, day = 1, hour = 12 })), nil
+	for i, cell in ipairs(form.cells) do
+		if cell:IsShown() and not lead then lead = i - 1 T.eq(cell.label:GetText(), "1") end
+	end
+	T.eq(lead, (first.wday + 5) % 7, "понедельник — первый столбец")
+	-- Сегодня — в рамке и доступно; вчера — серое, не выбирается и объясняет почему.
+	local today = Day(rp, 0)
+	T.ok(today.today:IsShown(), "сегодня в рамке")
+	T.ok(today.open)
+	local before = Picked()
+	local yesterday = Day(rp, -1)
+	if yesterday then
+		T.no(yesterday.open)
+		T.no(yesterday.today:IsShown())
+		yesterday:Click()
+		T.eq(Picked(), before, "прошедший день не выбирается")
+		T.ok(Tip(c.K, yesterday):find(L.RAIDS_DAY_CLOSED_TIP, 1, true), "подсказка — почему")
+	end
+	T.no(Tip(c.K, today):find(L.RAIDS_DAY_CLOSED_TIP, 1, true), "у доступного дня подсказки нет")
+	-- Две недели: тринадцатый день от сегодня можно, четырнадцатый — нет.
+	T.ok(Day(rp, 13).open, "через тринадцать дней — можно")
+	local far = Day(rp, 14)
+	if far then T.no(far.open, "через две недели — нельзя") end
+	-- Стрелки: раньше месяца сегодняшнего дня и позже последнего доступного — некуда.
+	Day(rp, 0)
+	T.eq(form.prev.enabled, false, "в прошлый месяц нельзя")
+	form.prev:Click()
+	T.eq(form.month:GetText(), Title(now))
+	local lastOpen = DateOf(13)
+	if lastOpen.month ~= now.month then
+		T.eq(form.next.enabled, true)
+		form.next:Click()
+		T.eq(form.month:GetText(), Title(lastOpen))
+		T.eq(form.prev.enabled, true)
+		T.eq(form.next.enabled, false, "дальше двух недель — нельзя")
+		form.next:Click()
+		T.eq(form.month:GetText(), Title(lastOpen))
+	else
+		T.eq(form.next.enabled, false)
+	end
+	-- Часы: колесо, стрелки и клавиши — на один по кругу; пустое поле — от 20.
+	local hour, minute = form.hour, form.minute
+	local wheel, keys = hour:GetScript("OnMouseWheel"), hour:GetScript("OnArrowPressed")
+	hour:SetText("20")
+	wheel(hour, 1)
+	T.eq(hour:GetText(), "21")
+	hour:SetText("23")
+	wheel(hour, 1)
+	T.eq(hour:GetText(), "00", "после 23 — 00")
+	wheel(hour, -1)
+	T.eq(hour:GetText(), "23")
+	keys(hour, "DOWN")
+	T.eq(hour:GetText(), "22", "стрелка вниз на клавиатуре")
+	keys(hour, "LEFT")
+	T.eq(hour:GetText(), "22", "влево и вправо — курсор, не число")
+	hour.up:Click()
+	T.eq(hour:GetText(), "23", "стрелка у поля")
+	hour:SetText("")
+	wheel(hour, 1)
+	T.eq(hour:GetText(), "21", "пустое — от 20")
+	-- Минуты — по пять, к ближайшему кратному.
+	wheel = minute:GetScript("OnMouseWheel")
+	minute:SetText("32")
+	wheel(minute, 1)
+	T.eq(minute:GetText(), "35")
+	minute:SetText("32")
+	wheel(minute, -1)
+	T.eq(minute:GetText(), "30")
+	minute:SetText("55")
+	wheel(minute, 1)
+	T.eq(minute:GetText(), "00", "после 55 — 00")
+	minute.down:Click()
+	T.eq(minute:GetText(), "55")
+	minute:GetScript("OnArrowPressed")(minute, "UP")
+	T.eq(minute:GetText(), "00")
+	minute.up:Click()
+	minute.up:Click()
+	T.ok(Tip(c.K, hour):find(L.RAIDS_FIELD_TIME_TIP, 1, true), "подсказка о колесе")
+	-- Рейд уходит с выбранным днём и временем.
+	form.name:SetText("Логово Ониксии")
+	Day(rp, 1):Click()
+	form.submit:Click()
+	local planned = c.K.ns.Raids.Mine()[1]
+	T.ok(planned, "рейд запланирован")
+	local start, want = os.date("*t", planned.start), DateOf(1)
+	T.eq(start.day, want.day)
+	T.eq(start.month, want.month)
+	T.eq(start.hour, 21)
+	T.eq(start.min, 10)
+	-- Правка открывает месяц рейда с отмеченным днём.
+	rp.view.edit:Click()
+	T.eq(form.month:GetText(), Title(want))
+	T.eq(Picked().day, 1)
+	NoErrors(c.K, "Карл")
 end)
 
 T.test("raids pane: сохранение в чужом рейде, прошлый состав и «Позвать в сети»", function()

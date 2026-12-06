@@ -9,7 +9,9 @@
 -- примечание, своя запись, свои роли и «Записаться». Кнопки «Записаться» и «Выписаться» в строке рейда
 -- на доске и в подробностях ведёт Pane.Act.
 --
--- Время сбора игрок задаёт по своим часам: день из двух недель вперёд и часы с минутами. В рейд
+-- Время сбора игрок задаёт по своим часам: день — в календаре на месяц (недели по строкам с понедельника,
+-- выбрать можно сегодня и ещё две недели вперёд, другой месяц — стрелками, как в календаре игры), часы и
+-- минуты — в полях; колесо мыши, стрелки у поля и стрелки вверх и вниз на клавиатуре меняют их. В рейд
 -- уходит серверное время (time() от местной даты), каждый получатель показывает его по своим часам.
 -- «Кого ищем» — числа в полях: сколько всего каждой роли без автора; их сумма не больше мест без
 -- автора, счётчик рядом краснеет, если больше. Выбор числа мест подставляет обычный состав.
@@ -28,7 +30,12 @@ local UI = ns.GroupsPane.UI
 local Pane = { frames = {} }
 ns.RaidsPane = Pane
 
-local DAY_W, DAY_ROW = 44, 7
+-- Календарь слева: клетки дней месяца, шесть недель; справа от него — время и число мест.
+local CELL_W, CELL_H, CELL_GAP = 30, 16, 2
+local CAL_W = 7 * CELL_W + 6 * CELL_GAP
+local RIGHT_X = CAL_W + 14
+local MONTH_ARROW = "Interface\\Buttons\\UI-SpellbookIcon-%sPage-%s" -- как у календаря игры
+local HOUR_DEFAULT, MINUTE_STEP = 20, 5 -- пустое поле часов колесо крутит от 20; минуты — по 5
 local TAB_W, NEW_TAB_W = 92, 64
 local HEADER_H, PLAYER_H, NONE_H, SECTION_GAP = 22, 30, 40, 8 -- списки своего рейда
 local ICON_W = 18 -- кнопки в строке игрока
@@ -41,7 +48,7 @@ local frame, form, view, card, onChange, sideW
 local state -- nil, "form", "view" или "card"
 local current -- номер своего рейда в виде
 local cardKey -- чужой рейд в подробностях (Raids.Key)
-local draft -- что в форме не лежит в полях ввода: { edit (номер рейда), day, cap }
+local draft -- что в форме не лежит в полях ввода: { edit (номер рейда), day, cap, month = { year, month } }
 local confirmAt -- первое нажатие «Отменить рейд»
 local headerRows, playerRows, noneRows, tabs = {}, {}, {}, {}
 
@@ -52,6 +59,31 @@ local headerRows, playerRows, noneRows, tabs = {}, {}, {}, {}
 local function StartOf(day, hour, minute)
 	local t = date("*t", ns.ServerTime())
 	return time({ year = t.year, month = t.month, day = t.day + day, hour = hour, min = minute, sec = 0 })
+end
+
+local function Noon(year, month, day)
+	return time({ year = year, month = month, day = day, hour = 12, min = 0, sec = 0 })
+end
+
+-- Какой это день от сегодня (0 — сегодня) по часам игрока.
+local function Offset(year, month, day)
+	local t = date("*t", ns.ServerTime())
+	return math.floor((Noon(year, month, day) - Noon(t.year, t.month, t.day)) / 86400 + 0.5)
+end
+
+-- Сколько дней в месяце.
+local function MonthDays(year, month)
+	return date("*t", Noon(year, month + 1, 0)).day
+end
+
+-- Сколько дней можно выбрать: сегодня и дальше, пока сбор не дальше RAIDS_AHEAD.
+local function OpenDays()
+	return math.max(1, math.floor(C.RAIDS_AHEAD / 86400))
+end
+
+-- Есть ли в месяце день, который можно выбрать.
+local function MonthOpen(year, month)
+	return Offset(year, month, 1) < OpenDays() and Offset(year, month, MonthDays(year, month)) >= 0
 end
 
 local function Say(why, arg)
@@ -103,7 +135,9 @@ local function OpenForm(id)
 		local now = date("*t", ns.ServerTime())
 		if now.hour < 18 then day = 0 end
 	end
-	draft = { edit = raid and raid.id or nil, day = day, cap = raid and raid.cap or 40 }
+	local shown = date("*t", StartOf(day, 12, 0))
+	draft = { edit = raid and raid.id or nil, day = day, cap = raid and raid.cap or 40,
+		month = { year = shown.year, month = shown.month } }
 	form.name:SetText(raid and raid.title or "")
 	form.hour:SetText(("%02d"):format(hour))
 	form.minute:SetText(("%02d"):format(minute))
@@ -144,6 +178,69 @@ local function Numeric(box, letters)
 	if box.SetMaxLetters then box:SetMaxLetters(letters) end
 end
 
+-- Число поля на шаг вверх или вниз, к ближайшему кратному step, по кругу от 0 до size - 1.
+local function Spin(box, up, step, size, default)
+	local n = tonumber(box:GetText()) or default
+	if up then n = math.floor(n / step) * step + step else n = math.ceil(n / step) * step - step end
+	box:SetText(("%02d"):format(n % size))
+end
+
+-- Колесо мыши над полем, стрелки справа от него и стрелки вверх и вниз на клавиатуре.
+local function Spinner(box, step, size, default)
+	local function Turn(up) ns.SafeCall("raid time", Spin, box, up, step, size, default) end
+	if box.EnableMouseWheel then box:EnableMouseWheel(true) end
+	box:SetScript("OnMouseWheel", function(_, delta) Turn(delta > 0) end)
+	if box.SetAltArrowKeyMode then box:SetAltArrowKeyMode(false) end
+	box:SetScript("OnArrowPressed", function(_, key)
+		if key == "UP" or key == "DOWN" then Turn(key == "UP") end
+	end)
+	box.up = CreateFrame("Button", nil, box:GetParent(), "UIPanelScrollUpButtonTemplate")
+	box.up:SetSize(12, 11)
+	box.up:SetPoint("TOPLEFT", box, "TOPRIGHT", 2, 0)
+	box.up:SetScript("OnClick", function() Turn(true) end)
+	box.down = CreateFrame("Button", nil, box:GetParent(), "UIPanelScrollDownButtonTemplate")
+	box.down:SetSize(12, 11)
+	box.down:SetPoint("BOTTOMLEFT", box, "BOTTOMRIGHT", 2, 0)
+	box.down:SetScript("OnClick", function() Turn(false) end)
+end
+
+-- Тонкая рамка вокруг клетки: сегодняшний день.
+local function Outline(parent)
+	local box = CreateFrame("Frame", nil, parent)
+	box:SetAllPoints()
+	for i, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" },
+		{ "TOPRIGHT", "BOTTOMRIGHT" } }) do
+		local line = box:CreateTexture(nil, "OVERLAY")
+		line:SetColorTexture(1, 0.82, 0, 0.7)
+		line:SetPoint(side[1])
+		line:SetPoint(side[2])
+		if i <= 2 then line:SetHeight(1) else line:SetWidth(1) end
+	end
+	return box
+end
+
+-- Стрелка месяца: dir — "Prev" или "Next".
+local function MonthButton(dir, step)
+	local b = CreateFrame("Button", nil, form)
+	b:SetSize(20, 20)
+	local normal, pushed, disabled = MONTH_ARROW:format(dir, "Up"), MONTH_ARROW:format(dir, "Down"),
+		MONTH_ARROW:format(dir, "Disabled")
+	b:SetNormalTexture(normal)
+	b:SetPushedTexture(pushed)
+	b:SetDisabledTexture(disabled)
+	b:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+	b:SetScript("OnClick", function()
+		ns.SafeCall("raid month", function()
+			if not draft then return end
+			local t = date("*t", Noon(draft.month.year, draft.month.month + step, 1))
+			if not MonthOpen(t.year, t.month) then return end
+			draft.month = { year = t.year, month = t.month }
+			onChange()
+		end)
+	end)
+	return b
+end
+
 -- Серая подсказка в пустом поле, пока в нём нет курсора.
 local function Placeholder(box, text)
 	local hint = UI.FS(box, "GameFontDisableSmall")
@@ -170,95 +267,108 @@ local function BuildForm()
 	form.name:SetPoint("TOPLEFT", 0, -40)
 	UI.TextTip(form.name, L.RAIDS_FIELD_TITLE, L.RAIDS_FIELD_TITLE_TIP)
 
-	-- Дни — две недели рядами по семь; подписи (день недели и число) — при показе формы.
-	UI.Label(form, 0, 70, L.RAIDS_FIELD_DAY, "GameFontDisableSmall")
-	form.days = {}
-	-- Сегодня и дальше, пока сбор не дальше RAIDS_AHEAD; больше двух рядов не помещается.
-	local days = math.max(1, math.min(2 * DAY_ROW, math.floor(C.RAIDS_AHEAD / 86400)))
-	for d = 0, days - 1 do
-		local chip = UI.Chip(form, "", "day", function()
-			if draft then draft.day = d end
+	-- Календарь: месяц и стрелки, дни недели с понедельника, шесть недель клеток.
+	form.prev = MonthButton("Prev", -1)
+	form.prev:SetPoint("TOPLEFT", 0, -66)
+	form.next = MonthButton("Next", 1)
+	form.next:SetPoint("TOPLEFT", CAL_W - 20, -66)
+	form.month = UI.FS(form, "GameFontNormal", "CENTER")
+	form.month:SetPoint("TOPLEFT", 20, -70)
+	form.month:SetWidth(CAL_W - 40)
+	for i = 1, 7 do
+		local wday = i % 7 + 1
+		local fs = UI.FS(form, "GameFontDisableSmall", "CENTER")
+		fs:SetPoint("TOPLEFT", (i - 1) * (CELL_W + CELL_GAP), -90)
+		fs:SetWidth(CELL_W)
+		fs:SetText(L.RAIDS_WEEKDAY[wday])
+		if wday == 1 or wday == 7 then fs:SetTextColor(0.9, 0.45, 0.45) end
+	end
+	form.cells = {}
+	for i = 1, 42 do
+		local cell = UI.Chip(form, "", "day", function(self)
+			if draft and self.open then draft.day = self.day end
 			onChange()
 		end)
-		chip.w = DAY_W
-		chip:SetSize(DAY_W, 20)
-		chip.day = d
-		form.days[#form.days + 1] = chip
-	end
-	for row = 0, math.ceil(#form.days / DAY_ROW) - 1 do
-		local chips = {}
-		for i = row * DAY_ROW + 1, math.min(#form.days, (row + 1) * DAY_ROW) do chips[#chips + 1] = form.days[i] end
-		UI.PlaceRow(form, chips, 0, 84 + row * 22, 3)
+		cell.w = CELL_W
+		cell:SetSize(CELL_W, CELL_H)
+		cell:SetPoint("TOPLEFT", ((i - 1) % 7) * (CELL_W + CELL_GAP), -(104 + math.floor((i - 1) / 7) * (CELL_H + CELL_GAP)))
+		cell.today = Outline(cell)
+		UI.Tip(cell, nil)
+		form.cells[i] = cell
 	end
 
-	UI.Label(form, 0, 134, L.RAIDS_FIELD_TIME, "GameFontDisableSmall")
-	form.hour = UI.Input(form, 34, 2)
-	form.hour:SetPoint("TOPLEFT", 0, -148)
+	UI.Label(form, RIGHT_X, 70, L.RAIDS_FIELD_TIME, "GameFontDisableSmall")
+	form.hour = UI.Input(form, 28, 2)
+	form.hour:SetPoint("TOPLEFT", RIGHT_X, -98)
+	form.hour:SetTextInsets(6, 2, 0, 0)
 	Numeric(form.hour, 2)
+	Spinner(form.hour, 1, 24, HOUR_DEFAULT)
 	local colon = UI.FS(form, "GameFontHighlight", "CENTER")
-	colon:SetPoint("LEFT", form.hour, "RIGHT", 0, 0)
-	colon:SetWidth(10)
+	colon:SetPoint("LEFT", form.hour, "RIGHT", 14, 0)
+	colon:SetWidth(6)
 	colon:SetText(":")
-	form.minute = UI.Input(form, 34, 2)
+	form.minute = UI.Input(form, 28, 2)
 	form.minute:SetPoint("LEFT", colon, "RIGHT", 0, 0)
+	form.minute:SetTextInsets(6, 2, 0, 0)
 	Numeric(form.minute, 2)
+	Spinner(form.minute, MINUTE_STEP, 60, 0)
 	UI.TextTip(form.hour, L.RAIDS_FIELD_TIME, L.RAIDS_FIELD_TIME_TIP)
 	UI.TextTip(form.minute, L.RAIDS_FIELD_TIME, L.RAIDS_FIELD_TIME_TIP)
 
-	-- Число мест: подставляет обычный состав для него.
-	UI.Label(form, 118, 134, L.RAIDS_FIELD_CAP, "GameFontDisableSmall")
+	-- Число мест: подставляет обычный состав для него. Два ряда по два.
+	UI.Label(form, RIGHT_X, 128, L.RAIDS_FIELD_CAP, "GameFontDisableSmall")
 	form.caps = {}
-	for _, cap in ipairs(Raids.CAPS) do
+	for i, cap in ipairs(Raids.CAPS) do
 		local chip = UI.Chip(form, tostring(cap), "raid cap", function()
 			if not draft or draft.cap == cap then return end
 			draft.cap = cap
 			SetNeed(Raids.NeedFor(cap, draft.edit and Raids.Size(draft.edit) or 1))
 			onChange()
 		end)
-		chip.w = math.max(chip.w, 34)
+		chip.w = 40
 		chip:SetSize(chip.w, 22)
 		chip.cap = cap
+		chip:SetPoint("TOPLEFT", RIGHT_X + ((i - 1) % 2) * 44, -(142 + math.floor((i - 1) / 2) * 24))
 		form.caps[#form.caps + 1] = chip
 	end
-	UI.PlaceRow(form, form.caps, 118, 148, 3)
 
 	-- Кого ищем: значок роли и число; справа — сколько это из мест.
-	UI.Label(form, 0, 182, L.RAIDS_FIELD_NEED, "GameFontDisableSmall")
+	UI.Label(form, 0, 218, L.RAIDS_FIELD_NEED, "GameFontDisableSmall")
 	form.seats = UI.FS(form, "GameFontDisableSmall", "RIGHT")
-	form.seats:SetPoint("TOPRIGHT", 0, -182)
+	form.seats:SetPoint("TOPRIGHT", 0, -218)
 	form.seats:SetWidth(150)
 	form.need = {}
 	for i, role in ipairs(ns.Groups.ROLES) do
 		local x = (i - 1) * 84
 		local icon = form:CreateTexture(nil, "ARTWORK")
 		icon:SetSize(20, 20)
-		icon:SetPoint("TOPLEFT", x, -197)
+		icon:SetPoint("TOPLEFT", x, -233)
 		icon:SetTexture(Views.ROLE_ICON[role])
 		icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 		local box = UI.Input(form, 44, 2)
-		box:SetPoint("TOPLEFT", x + 24, -196)
+		box:SetPoint("TOPLEFT", x + 24, -232)
 		Numeric(box, 2)
 		box:SetScript("OnTextChanged", function() RenderSeats() end)
 		UI.TextTip(box, L["GROUPS_ROLE_" .. role:upper() .. "_CAP"], L.RAIDS_FIELD_NEED_TIP)
 		form.need[role] = box
 	end
 
-	UI.Label(form, 0, 230, L.GROUPS_FIELD_MIN, "GameFontDisableSmall")
+	UI.Label(form, 0, 266, L.GROUPS_FIELD_MIN, "GameFontDisableSmall")
 	form.min = UI.Input(form, 68, 2)
-	form.min:SetPoint("TOPLEFT", 0, -244)
+	form.min:SetPoint("TOPLEFT", 0, -280)
 	Numeric(form.min, 2)
 	Placeholder(form.min, L.RAIDS_FIELD_ANY)
-	UI.Label(form, 84, 230, L.GROUPS_FIELD_ILVL, "GameFontDisableSmall")
+	UI.Label(form, 84, 266, L.GROUPS_FIELD_ILVL, "GameFontDisableSmall")
 	form.ilvl = UI.Input(form, 68, 3)
-	form.ilvl:SetPoint("TOPLEFT", 84, -244)
+	form.ilvl:SetPoint("TOPLEFT", 84, -280)
 	Numeric(form.ilvl, 3)
 	Placeholder(form.ilvl, L.RAIDS_FIELD_ANY)
 	UI.TextTip(form.ilvl, L.GROUPS_FIELD_ILVL, L.GROUPS_FIELD_ILVL_TIP)
-	UI.Label(form, 168, 230, L.GROUPS_FIELD_NOTE, "GameFontDisableSmall")
+	UI.Label(form, 168, 266, L.GROUPS_FIELD_NOTE, "GameFontDisableSmall")
 	form.note = UI.Input(form, sideW - 168, Codec.GROUP_NOTE)
-	form.note:SetPoint("TOPLEFT", 168, -244)
+	form.note:SetPoint("TOPLEFT", 168, -280)
 
-	form.hint = UI.Label(form, 0, 282, L.RAIDS_FORM_HINT, "GameFontDisableSmall")
+	form.hint = UI.Label(form, 0, 314, L.RAIDS_FORM_HINT, "GameFontDisableSmall")
 
 	-- Tab — по полям сверху вниз.
 	local order = Boxes()
@@ -278,13 +388,38 @@ local function BuildForm()
 	form.cancel:SetPoint("BOTTOMRIGHT", 0, 2)
 end
 
+-- Календарь месяца draft.month: клетки с числами дней, неделя — строка с понедельника; день, который
+-- нельзя выбрать, серый и с подсказкой почему.
+local function RenderDays()
+	local year, month = draft.month.year, draft.month.month
+	local lead = (date("*t", Noon(year, month, 1)).wday + 5) % 7
+	local last, open = MonthDays(year, month), OpenDays()
+	for i, cell in ipairs(form.cells) do
+		local d = i - lead
+		if d >= 1 and d <= last then
+			cell.day = Offset(year, month, d)
+			cell.open = cell.day >= 0 and cell.day < open
+			cell.label:SetText(tostring(d))
+			UI.Mark(cell, cell.open and cell.day == draft.day)
+			if not cell.open then cell.label:SetTextColor(0.45, 0.45, 0.45) end
+			cell.today:SetShown(cell.day == 0)
+			cell.tip = not cell.open and UI.TipText(L.RAIDS_DAY_CLOSED, L.RAIDS_DAY_CLOSED_TIP) or nil
+			cell:Show()
+		else
+			cell.day, cell.open = nil, nil
+			cell:Hide()
+		end
+	end
+	form.month:SetText(L.RAIDS_MONTH_TITLE:format(L.RAIDS_MONTH[month], year))
+	local before = date("*t", Noon(year, month - 1, 1))
+	local after = date("*t", Noon(year, month + 1, 1))
+	form.prev:SetEnabled(MonthOpen(before.year, before.month))
+	form.next:SetEnabled(MonthOpen(after.year, after.month))
+end
+
 local function RenderForm()
 	form.title:SetText(draft.edit and L.RAIDS_FORM_EDIT or L.RAIDS_FORM_NEW)
-	for _, chip in ipairs(form.days) do
-		local t = date("*t", StartOf(chip.day, 12, 0))
-		chip.label:SetText(L.RAIDS_DAY_CHIP:format(L.RAIDS_WEEKDAY[t.wday], t.day))
-		UI.Mark(chip, chip.day == draft.day)
-	end
+	RenderDays()
 	for _, chip in ipairs(form.caps) do UI.Mark(chip, chip.cap == draft.cap) end
 	RenderSeats()
 	form.submit:SetText(draft.edit and L.RAIDS_SAVE or L.RAIDS_SUBMIT)
