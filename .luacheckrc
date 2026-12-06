@@ -128,8 +128,6 @@ read_globals = {
 	"UnitIsGroupLeader",
 	"UnitLevel",
 	"C_PlayerInfo",
-	"C_TransmogCollection",
-	"ItemUtil",
 	"C_ModelInfo",
 	"ShowingHelm",
 	"ShowingCloak",

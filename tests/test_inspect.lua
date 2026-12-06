@@ -467,134 +467,70 @@ T.test("inspect pane: игра одела модель в своё позже �
 	NoErrors(c.K, "Карл")
 end)
 
-T.test("inspect pane: примерка не держится — облики предметов, затем облик по номеру; всё в журнале", function()
+-- Строки журнала о модели Веры с текстом text.
+local function ModelLogged(k, text)
+	local n = 0
+	for _, line in ipairs(k.ns.db.log) do
+		if line:find("модель Вера Верная", 1, true) and line:find(text, 1, true) then n = n + 1 end
+	end
+	return n
+end
+
+T.test("inspect pane: своё тело ждёт данных предметов, а о каком игра не знает — облик в присланном", function()
 	local w, c = Build()
 	local L = c.K.ns.L
 	c.K.ns.UI.Toggle("groups")
 	local p = c.K.ns.InspectPane.frames
-	local function Logged(text)
-		local n = 0
-		for _, line in ipairs(c.K.ns.db.log) do
-			if line:find("модель Вера Верная", 1, true) and line:find(text, 1, true) then n = n + 1 end
-		end
-		return n
+	-- Данные идут две секунды: тело ждёт и одевается целиком.
+	c.K.itemDelay = 2
+	c.K.ns.InspectPane.Open("Вера Верная")
+	for _ = 1, 30 do
+		w:Run(0.1)
+		if p.actor.unit then break end
 	end
-	local function Ask(gear)
-		c.V.gear = gear
-		w:Run(c.K.ns.Config.INSPECT_SERVE_GAP)
-		p.frame.ask:Click()
-		w:Run(5)
-	end
-	-- Примерка отвечает успехом, но на модели ничего: надеваются облики предметов, тело остаётся.
-	c.K.tryNoStick = true
+	Frames(w, p.model, 5)
+	T.eq(p.actor.unit, "player")
+	T.eq(p.model.alpha, 0, "пока данных нет — не видно")
+	T.eq(p.actor.undressed, 0, "и не раздето")
+	Frames(w, p.model, 40)
+	T.eq(p.actor.race, 4, "своё тело с расой Веры")
+	T.eq(p.actor.worn[12640], true, "шлем")
+	T.eq(p.actor.worn[3104], "MAINHANDSLOT", "оружие")
+	T.no(p.actor.worn.own)
+	T.eq(p.model.alpha, 1)
+	T.eq(ModelLogged(c.K, "осмотр"), 0, "всё гладко — строки нет")
+	-- О предмете 99999 игра так и не узнала (на сервере его нет): облик по номеру, на нём — всё.
+	c.K.itemDelay = nil
+	c.V.gear = { [1] = 12640, [5] = 99999, [16] = 3104 }
+	w:Run(c.K.ns.Config.INSPECT_SERVE_GAP)
+	p.frame.ask:Click()
+	w:Run(5)
+	Frames(w, p.model, 60)
+	T.eq(p.actor.display, 56, "облик Веры")
+	T.eq(p.actor.worn[99999], true, "облик надевает и незнакомое")
+	T.eq(p.actor.worn[12640], true)
+	T.eq(p.model.alpha, 1)
+	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_PLAIN, 1, true))
+	T.eq(ModelLogged(c.K, "(plain, раса 4, своя 1): игра не знает предметов 99999; облик без кожи"), 1,
+		"в журнале — какой предмет")
+	Frames(w, p.model, 40)
+	T.eq(ModelLogged(c.K, "осмотр"), 1, "одна строка на снаряжение")
+	T.no(p.model:GetScript("OnUpdate"), "работы нет")
+	NoErrors(c.K, "Карл")
+end)
+
+T.test("inspect pane: игра отказывает в предмете — тело остаётся, строка в журнале", function()
+	local w, c = Build()
+	c.K.ns.UI.Toggle("groups")
+	local p = c.K.ns.InspectPane.frames
+	c.K.tryRefuse = { [2852] = 2 }
 	c.K.ns.InspectPane.Open("Вера Верная")
 	w:Run(5)
 	Frames(w, p.model, 40)
 	T.eq(p.actor.unit, "player", "своё тело")
-	T.eq(p.actor.worn[12640], true, "шлем — обликом")
-	T.eq(p.actor.worn[3104], "MAINHANDSLOT", "оружие — в правую руку")
-	T.no(p.actor.worn[4320], "скрытый плащ не надет")
-	T.eq(Logged("(body, раса 4, своя 1): примерка 4/4 [0:4], на модели 0; облики 4/4 [0:4], на модели 4"), 1,
-		"в журнале — что вышло каждым способом")
-	T.eq(Logged("повтор 4/4 [0:4], на модели 4"), 1, "повтор — тем же способом")
 	T.eq(p.actor.worn[12640], true)
-	T.eq(Logged("на модели"), 1, "одна строка на снаряжение")
-	T.no(p.model:GetScript("OnUpdate"), "работы нет")
-	-- Не держатся и облики: облик по номеру, он в присланном.
-	c.K.sourceNoStick = true
-	Ask({ [1] = 12640, [5] = 2852, [16] = 3104 })
-	Frames(w, p.model, 40)
-	T.eq(p.actor.display, 56, "облик Веры")
-	T.eq(p.actor.worn[12640], true, "на облике примерка держится")
-	T.eq(p.model.alpha, 1)
-	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_PLAIN, 1, true))
-	T.eq(Logged("примерка 3/3 [0:3], на модели 0; облики 3/3 [0:3], на модели 0; облик без кожи"), 1)
-	-- Игра отказывает в примерке: облики.
-	c.K.tryNoStick, c.K.sourceNoStick = nil, nil
-	c.K.tryRefuse = { [12640] = 2, [2852] = 2, [3104] = 2 }
-	Ask({ [1] = 12640, [5] = 2852, [16] = 3104, [2] = 7 })
-	Frames(w, p.model, 40)
-	T.eq(p.actor.unit, "player")
-	T.eq(p.actor.worn[2852], true, "грудь — обликом")
-	T.eq(Logged("примерка 0/3 [2:3], на модели 0; облики 3/3"), 1)
-	-- Игра не говорит, что на модели: тело в примерке, строка — что проверить нечем.
-	c.K.tryRefuse, c.K.noTransmogList = nil, true
-	Ask({ [1] = 12640, [16] = 3104 })
-	Frames(w, p.model, 40)
-	T.eq(p.actor.unit, "player")
-	T.eq(p.actor.worn[12640], true)
-	T.eq(Logged("примерка 2/2 [0:2], на модели ?"), 1)
-	NoErrors(c.K, "Карл")
-end)
-
-T.test("inspect pane: раздевание игра применяет кадром позже — надевается следующим кадром", function()
-	local w, c = Build()
-	c.K.lateUndress = true
-	c.K.ns.UI.Toggle("groups")
-	local p = c.K.ns.InspectPane.frames
-	c.K.ns.InspectPane.Open("Вера Верная")
-	w:Run(5)
-	Frames(w, p.model, 40)
-	T.eq(p.actor.race, 4)
-	T.no(p.actor.worn.own, "своего нет")
-	T.eq(p.actor.worn[12640], true, "присланное на модели")
-	T.eq(p.actor.worn[3104], "MAINHANDSLOT")
-	for _, line in ipairs(c.K.ns.db.log) do T.no(line:find("осмотр", 1, true), line) end
-	NoErrors(c.K, "Карл")
-end)
-
-T.test("inspect pane: /chillzone model — способ одевания для проверки в игре, строка в журнале всегда", function()
-	local w, c = Build()
-	c.K.ns.UI.Toggle("groups")
-	local p = c.K.ns.InspectPane.frames
-	local function Logged(text)
-		local n = 0
-		for _, line in ipairs(c.K.ns.db.log) do
-			if line:find("модель Вера Верная", 1, true) and line:find(text, 1, true) then n = n + 1 end
-		end
-		return n
-	end
-	c.K.ns.InspectPane.Open("Вера Верная")
-	w:Run(5)
-	Frames(w, p.model, 40)
-	T.eq(Logged("на модели"), 0, "обычный способ, всё гладко — строки нет")
-	-- Сразу облик по номеру.
-	c.K:Slash("/chillzone", "model plain")
-	T.ok(c.K:Saw("способ plain"))
-	Frames(w, p.model, 40)
-	T.eq(p.actor.display, 56)
-	T.eq(p.actor.worn[2852], true)
-	T.eq(Logged("(plain, способ plain, раса 4, своя 1): примерка 4/4 [0:4], на модели 4"), 1)
-	-- Своё тело без чужой расы.
-	c.K:Slash("/chillzone", "model norace")
-	Frames(w, p.model, 40)
-	T.eq(p.actor.unit, "player")
-	T.no(p.actor.race, "без чужой расы")
-	T.eq(p.actor.worn[12640], true)
-	T.eq(Logged("(body, способ norace, раса 4, своя 1): примерка 4/4 [0:4], на модели 4"), 1)
-	-- Только примерка: не держится — так и остаётся.
-	c.K.tryNoStick = true
-	c.K:Slash("/chillzone", "model TryOn")
-	Frames(w, p.model, 40)
-	T.eq(p.actor.race, 4)
-	T.no(p.actor.worn[12640], "не надето — и облики не пробуются")
-	T.eq(Logged("(body, способ tryon, раса 4, своя 1): примерка 4/4 [0:4], на модели 0; повтор 4/4 [0:4], на модели 0"), 1)
-	T.eq(Logged("облики"), 0)
-	-- Только облики предметов.
-	c.K:Slash("/chillzone", "model source")
-	Frames(w, p.model, 40)
-	T.eq(p.actor.worn[12640], true)
-	T.eq(Logged("(body, способ source, раса 4, своя 1): облики 4/4 [0:4], на модели 4; повтор 4/4 [0:4], на модели 4"), 1)
-	-- Неизвестный способ не меняет нынешний.
-	c.K:Slash("/chillzone", "model what")
-	T.ok(c.K:Saw("Нет такого способа"))
-	c.K:Slash("/chillzone", "model")
-	T.ok(c.K:Saw("способ source"))
-	-- Обратно обычный: примерка не держится — облики, строка — как всегда при неудаче.
-	c.K:Slash("/chillzone", "model auto")
-	Frames(w, p.model, 40)
-	T.eq(p.actor.worn[12640], true)
-	T.eq(Logged("(body, раса 4, своя 1): примерка 4/4 [0:4], на модели 0; облики 4/4"), 1)
+	T.no(p.actor.worn[2852], "отказ")
+	T.eq(ModelLogged(c.K, "(body, раса 4, своя 1): примерка: надето 3 из 4 [0:3 2:1]; повтор: надето 3 из 4 [0:3 2:1]"), 1)
 	NoErrors(c.K, "Карл")
 end)
 

@@ -33,7 +33,8 @@ Wow.RECIPES = {
 Wow.ITEM_NAMES = {
 	[2862] = "Грубое точило", [2852] = "Медная кольчуга", [2854] = "Медные поножи", [2835] = "Грубый камень",
 	[2840] = "Медный слиток", [2320] = "Грубая нить", [4357] = "Грубый порох", [10940] = "Странная пыль",
-	[12640] = "Шлем львиного сердца", [12359] = "Ториевый слиток",
+	[12640] = "Шлем львиного сердца", [12359] = "Ториевый слиток", [3104] = "Бронзовый топор",
+	[4320] = "Простой плащ",
 }
 -- Тип привязки предмета (14-е значение GetItemInfo): 1 — персональный при поднятии, 2 — при
 -- надевании; остальные — 0.
@@ -628,21 +629,19 @@ local function ModelScene(c, scene)
 		function actor.ClearModel(a) a.display, a.unit, a.worn, a.race = nil, nil, {}, nil end
 		-- c.lateDress — игра догружает свой персонаж после первого раздевания и снова одевает в своё.
 		function actor.IsLoaded(a)
-			if a.strip then a.worn, a.strip = {}, nil end
 			if c.lateDress and a.unit and a.dressed and a.undressed > 0 and not a.late then
 				a.late = true
 				a.worn = { own = true }
 			end
 			return not c.modelStuck
 		end
-		-- c.lateUndress — раздевание игра применяет на следующем кадре (при следующем IsLoaded): надетое в
-		-- том же кадре оно снимает.
 		function actor.Undress(a)
-			if c.lateUndress then a.strip = true else a.worn = {} end
+			a.worn = {}
 			a.undressed = a.undressed + 1
 		end
-		-- c.tryLater = { [номер] = сколько раз «данные грузятся» }, c.tryRefuse = { [номер] = ответ };
-		-- c.tryNoStick — на своём персонаже TryOn отвечает успехом, но ничего не надевает.
+		-- c.tryLater = { [номер] = сколько раз «данные грузятся» }, c.tryRefuse = { [номер] = ответ }.
+		-- Свой персонаж надевает только предметы, данные которых клиент получил от сервера (c.items и
+		-- Wow.ITEM_NAMES): о других TryOn отвечает успехом, но ничего не надевает (проверено в игре).
 		function actor.TryOn(a, link, hand)
 			local id = tonumber(tostring(link):match("^item:(%d+)$"))
 			local later = c.tryLater and c.tryLater[id]
@@ -651,26 +650,11 @@ local function ModelScene(c, scene)
 				return 3
 			end
 			if c.tryRefuse and c.tryRefuse[id] then return c.tryRefuse[id] end
-			if a.unit and (not a.dressed or c.tryNoStick) then return 0 end
+			if a.unit and (not a.dressed or not (c.items[id] and Wow.ITEM_NAMES[id])) then return 0 end
 			a.worn[id] = hand or true
 			return 0
 		end
-		-- Облик предмета — номер предмета + 500000 (C_TransmogCollection.GetItemInfo ниже);
-		-- c.sourceNoStick — и так на своём персонаже ничего не надевается.
-		function actor.SetItemTransmogInfo(a, info, slot)
-			local id = info.appearanceID - 500000
-			if a.unit and c.sourceNoStick then return 0 end
-			a.worn[id] = slot == 16 and "MAINHANDSLOT" or slot == 17 and "SECONDARYHANDSLOT" or true
-			return 0
-		end
 		function actor.SetAlpha(a, alpha) a.alpha = alpha end
-		-- Что на модели: номер предмета вместо облика предмета; c.noTransmogList — игра не говорит.
-		function actor.GetItemTransmogInfoList(a)
-			if c.noTransmogList then return nil end
-			local list = {}
-			for id in pairs(a.worn) do list[#list + 1] = { appearanceID = type(id) == "number" and id or 1 } end
-			return list
-		end
 		-- c.modelBox — рамка модели { x1, y1, z1, x2, y2, z2 } (пока грузится, её можно менять);
 		-- c.boxVectors — игра отдаёт её двумя векторами.
 		function actor.GetActiveBoundingBox()
@@ -803,15 +787,6 @@ local function Env(c)
 	env.UnitLevel = function() return c.level end
 	-- Облик тела: c.display (по умолчанию 49, человек); c.hideHelm и c.hideCloak — скрытые шлем и плащ.
 	env.C_PlayerInfo = { GetNativeDisplayID = function() return c.display or 49 end }
-	-- Облик предмета для SetItemTransmogInfo: номер предмета + 500000; c.noSource = { [номер] = true } —
-	-- облика нет.
-	env.C_TransmogCollection = {
-		GetItemInfo = function(item)
-			if c.noSource and c.noSource[item] then return nil end
-			return item, item + 500000
-		end,
-	}
-	env.ItemUtil = { CreateItemTransmogInfo = function(source) return { appearanceID = source } end }
 	env.ShowingHelm = function() return not c.hideHelm end
 	env.ShowingCloak = function() return not c.hideCloak end
 	-- Раса и пол: c.race (по умолчанию 1, человек) и c.sex (по умолчанию 2, мужской).
@@ -1246,9 +1221,10 @@ local function Env(c)
 		GetItemInfo = ItemInfo,
 		GetItemNameByID = function(id) return c.items[id] and Wow.ITEM_NAMES[id] or nil end,
 		GetItemIconByID = function(id) return Wow.ITEM_NAMES[id] and 130000 + id or nil end,
+		-- c.itemDelay — через столько клиент получает данные предмета (по умолчанию 0,1 с).
 		RequestLoadItemDataByID = function(id)
 			c.itemLoads = c.itemLoads + 1
-			w:Schedule(w.now + 0.1, function()
+			w:Schedule(w.now + (c.itemDelay or 0.1), function()
 				c.items[id] = true
 				c:Fire("GET_ITEM_INFO_RECEIVED", id, Wow.ITEM_NAMES[id] ~= nil)
 			end, c)
