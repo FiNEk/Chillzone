@@ -7,7 +7,8 @@
 -- по номеру (SetModelByCreatureDisplayID) она рисует без кожи — белым, но в надетом (проверено в игре).
 -- Поэтому чужая модель — свой персонаж, раздетый и переодетый в присланное, а если раса другая — с
 -- расой из ответа (SetModelByUnit с customRaceID): пол, лицо и причёска тогда свои или обычные для
--- расы (раса с кожей — проверено в игре). Свой персонаж грузится одетым в своё, как в примерочной игры;
+-- расы (раса с кожей — проверено в игре). Пола у SetModelByUnit нет, а облик по номеру белый и с
+-- настройками внешности игрока (проверено в игре), поэтому другой пол подсказка модели только называет. Свой персонаж грузится одетым в своё, как в примерочной игры;
 -- пока его не раздели, он не виден. Своё тело надевает только предметы, данные которых игра получила
 -- от сервера (проверено в игре), поэтому сначала ждёт их; о каком-то предмете игра так и не узнала или
 -- не приняла расу — облик по номеру. Свой персонаж — как есть. Что игра ещё не прочла, надевается
@@ -38,7 +39,8 @@ local TALL = 2.1 -- рост модели, пока игра его не наз�
 -- Рост модели не меньше обычного для её расы (с запасом вниз): пока модель не видна, игра может назвать
 -- размеры неверно, и модель выходила обрезанной сверху и снизу.
 local RACE_TALL = { [1] = 1.8, [2] = 1.8, [3] = 1.25, [4] = 2, [5] = 1.65, [6] = 2.2, [7] = 0.85, [8] = 1.9 }
-local ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.35, 1.6, 0.8 -- колесо мыши: доля расстояния камеры и шаг
+local ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.35, 1.6, 0.8 -- колесо мыши: доля расстояния камеры и шаг;
+-- новая модель — с самого дальнего, ZOOM_MAX
 local LOAD_WAIT = 5 -- столько ждём загрузки модели
 local FIT_TIME = 2.5 -- столько после загрузки камера следит за размерами модели
 local FIT_MOVE = 0.03 -- доля роста, на которую должны сдвинуться размеры, чтобы камера пошла за ними
@@ -177,14 +179,14 @@ local function Box(actor)
 end
 
 -- Камера по рамке model.box: смотрит модели в лицо с такого расстояния, чтобы она вся помещалась в
--- кадр с запасом и по высоте, и по ширине. Колесо мыши (model.zoom) двигает камеру ближе или дальше и
--- ближе к модели смотрит выше, на грудь и лицо.
+-- кадр с запасом и по высоте, и по ширине, и ещё дальше в ZOOM_MAX раз. Колесо мыши (model.zoom) двигает
+-- камеру ближе или обратно и ближе к модели, чем она помещается целиком, смотрит выше, на грудь и лицо.
 local function Place()
 	local box, scene = model.box, model.scene
 	if not box then return end
 	local t = math.tan(FOV / 2)
 	local dist = math.max(box.tall * ROOM / (2 * t), box.wide * ROOM * box.h / (2 * t * box.w))
-	local zoom = model.zoom or 1
+	local zoom = model.zoom or ZOOM_MAX
 	local focus = 0.5 + (zoom < 1 and 0.3 * (1 - zoom) / (1 - ZOOM_MIN) or 0)
 	dist = dist * zoom
 	Call(scene, "SetCameraFieldOfView", FOV)
@@ -236,6 +238,13 @@ local function MyRace()
 	if type(UnitRace) ~= "function" then return nil end
 	local ok, _, _, id = pcall(UnitRace, "player")
 	return ok and tonumber(id) or nil
+end
+
+-- Свой пол: 2 — мужской, 3 — женский, иначе nil.
+local function MySex()
+	if type(UnitSex) ~= "function" then return nil end
+	local ok, s = pcall(UnitSex, "player")
+	return ok and (s == 2 or s == 3) and s or nil
 end
 
 -- Одевание: list — что ещё надеть, all — всё присланное, pass — первый раз или повтор через WEAR_AGAIN.
@@ -407,7 +416,7 @@ local function BuildModel(width, height)
 	scene:SetScript("OnMouseUp", function() model.dragX = nil end)
 	scene:EnableMouseWheel(true)
 	scene:SetScript("OnMouseWheel", function(_, delta)
-		local zoom = (model.zoom or 1) * (delta > 0 and ZOOM_STEP or 1 / ZOOM_STEP)
+		local zoom = (model.zoom or ZOOM_MAX) * (delta > 0 and ZOOM_STEP or 1 / ZOOM_STEP)
 		model.zoom = math.max(ZOOM_MIN, math.min(ZOOM_MAX, zoom))
 		Place()
 	end)
@@ -417,12 +426,17 @@ local function BuildModel(width, height)
 		-- Скрытую модель при показе одеть заново; ту, что не нарисовалась, — только с новым снаряжением.
 		if not model.failed then model.sig = nil end
 	end)
-	-- Подсказка — какую модель игра нарисовала: своего персонажа, чужую расу на своём теле или облик.
+	-- Подсказка — какую модель игра нарисовала: своего персонажа, чужую расу на своём теле или облик;
+	-- у своего тела ещё — пол персонажа, если он не свой.
 	scene:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine(L.INSPECT_MODEL, 1, 0.82, 0)
 		local how = model.how and L["INSPECT_MODEL_" .. model.how:upper()]
 		if how then GameTooltip:AddLine(how, 1, 1, 1, true) end
+		local sex, mine = model.gear and model.gear.sex, MySex()
+		if model.how == "body" and mine and L.INSPECT_MODEL_SEX[sex] and sex ~= mine then
+			GameTooltip:AddLine(L.INSPECT_MODEL_SEX[sex], 1, 1, 1, true)
+		end
 		GameTooltip:AddLine(L.INSPECT_MODEL_TURN, 0.5, 0.83, 0.76, true)
 		GameTooltip:Show()
 	end)
@@ -624,7 +638,7 @@ local function Dress(st)
 	Call(actor, "SetPosition", 0, 0, 0)
 	Call(actor, "SetPitch", 0)
 	Call(actor, "SetRoll", 0)
-	m.facing, m.zoom = 0, 1
+	m.facing, m.zoom = 0, ZOOM_MAX
 	Call(actor, "SetYaw", 0)
 	Call(actor, "Show")
 	m.race = own and MyRace() or gear.race

@@ -299,7 +299,9 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.eq(p.actor.race, 4, "раса Веры")
 	T.eq(p.actor.dressed, true, "грузится одетым в своё, как в примерочной игры: без этого голый")
 	T.no(p.actor.display, "не облик по номеру")
-	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_BODY, 1, true), "подсказка: пол и лицо могут быть не её")
+	tip = Tip(c.K, p.model)
+	T.ok(tip:find(L.INSPECT_MODEL_BODY, 1, true), "подсказка: лицо и причёска могут быть не её")
+	T.ok(tip:find(L.INSPECT_MODEL_SEX[3], 1, true), "и пол: персонаж женский, а модель — своё мужское тело")
 	T.ok(p.actor.worn.own, "предметы — когда модель загрузится")
 	T.eq(p.model.alpha, 0, "в своём не виден")
 	-- Пока модель грузится, игра называет размеры неверно: камера идёт за ними, пока не уляжется, а рост
@@ -452,7 +454,7 @@ T.test("inspect pane: своя раса — свой персонаж без с�
 	NoErrors(c.K, "Карл")
 end)
 
-T.test("inspect pane: колесо мыши — ближе и выше, дальше; новая модель — с начала", function()
+T.test("inspect pane: колесо мыши — ближе и выше, обратно; новая модель — с самого дальнего", function()
 	local w, c = Build()
 	c.K.ns.UI.Toggle("groups")
 	local p = c.K.ns.InspectPane.frames
@@ -461,21 +463,35 @@ T.test("inspect pane: колесо мыши — ближе и выше, даль
 	Frames(w, p.model, 40)
 	local x, z = p.model.camera.x, p.model.camera.z
 	local wheel = p.model:GetScript("OnMouseWheel")
+	wheel(p.model, -1)
+	T.eq(p.model.camera.x, x, "открыта с самого дальнего: дальше некуда")
 	wheel(p.model, 1)
 	T.ok(p.model.camera.x < x, "ближе")
-	T.ok(p.model.camera.z > z, "и выше: к груди и лицу")
+	T.eq(p.model.camera.z, z, "пока модель целиком в кадре — смотрит в середину")
+	wheel(p.model, 1)
+	wheel(p.model, 1)
+	T.ok(p.model.camera.z > z, "ближе — выше: к груди и лицу")
 	for _ = 1, 10 do wheel(p.model, 1) end
 	local close = p.model.camera.x
-	T.ok(math.abs(close - x * 0.35) < 0.01, "не ближе предела: " .. tostring(close / x))
+	T.ok(math.abs(close - x * 0.35 / 1.6) < 0.01, "не ближе предела: " .. tostring(close / x))
 	for _ = 1, 20 do wheel(p.model, -1) end
-	T.ok(math.abs(p.model.camera.x - x * 1.6) < 0.01, "не дальше предела")
+	T.ok(math.abs(p.model.camera.x - x) < 0.01, "не дальше начального")
 	T.eq(p.model.camera.z, z, "дальше — смотрит в середину")
 	T.ok(Tip(c.K, p.model):find(c.K.ns.L.INSPECT_MODEL_TURN, 1, true), "подсказка о колесе")
-	-- Другая модель — снова целиком.
+	-- Другая модель — снова с самого дальнего, хотя эту приблизили.
+	wheel(p.model, 1)
 	c.K.ns.InspectPane.Open("Арагорн Светлый")
 	w:Run(5)
 	Frames(w, p.model, 40)
-	T.ok(math.abs(p.model.camera.x - x) < 0.01, "расстояние по модели, без приближения")
+	T.ok(math.abs(p.model.camera.x - x) < 0.01, "снова с самого дальнего, без приближения")
+	-- Пол тот же — о поле подсказка молчит; свой персонаж женский — называет мужской пол Арагорна.
+	local L = c.K.ns.L
+	local tip = Tip(c.K, p.model)
+	T.ok(tip:find(L.INSPECT_MODEL_BODY, 1, true))
+	T.no(tip:find(L.INSPECT_MODEL_SEX[2], 1, true), "пол совпал")
+	T.no(tip:find(L.INSPECT_MODEL_SEX[3], 1, true))
+	c.K.sex = 3
+	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_SEX[2], 1, true), "персонаж мужской, модель женская")
 	NoErrors(c.K, "Карл")
 end)
 
