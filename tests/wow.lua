@@ -797,13 +797,14 @@ local function Env(c)
 	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
 	env.GetInventoryItemID = function(unit, slot) return unit == "player" and c.gear and c.gear[slot] or nil end
 	env.GetCurrentRegion = function() return c.region or 3 end
-	-- Сохранения в рейдах: c.saves = { { name, id, instance, progress, total, locked } }; ответ игры на
+	-- Сохранения в рейдах: c.saves = { { name, id, instance, progress, total, locked, reset } } (reset —
+	-- секунд до сброса, по умолчанию неделя); ответ игры на
 	-- RequestRaidInfo — событие UPDATE_INSTANCE_INFO. c.instance = { name, id } — подземелье, где игрок.
 	env.GetNumSavedInstances = function() return c.saves and #c.saves or 0 end
 	env.GetSavedInstanceInfo = function(i)
 		local s = c.saves and c.saves[i]
 		if not s then return nil end
-		return s.name, s.id, s.reset or 86400, 9, s.locked ~= false, false, 0, true, 40, "40 игроков", s.total or 10,
+		return s.name, s.id, s.reset or 7 * 86400, 9, s.locked ~= false, false, 0, true, 40, "40 игроков", s.total or 10,
 			s.progress or 0, false, s.instance or 409
 	end
 	env.RequestRaidInfo = function()

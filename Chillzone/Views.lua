@@ -874,10 +874,11 @@ function Views.RaidWhy(why, arg)
 	return text
 end
 
--- Вкладка своего рейда в панели: «Сб 14, 20:00», ждущие решения — числом.
-function Views.RaidTab(raid)
+-- Вкладка своего рейда в панели: «Сб 14, 20:00», на узкой вкладке (short) — «Сб 14»; ждущие решения — числом.
+function Views.RaidTab(raid, short)
 	local t = date("*t", raid.start)
-	local text = L.RAIDS_TAB:format(L.RAIDS_WEEKDAY[t.wday], t.day, t.hour, t.min)
+	local text = short and L.RAIDS_TAB_SHORT:format(L.RAIDS_WEEKDAY[t.wday], t.day)
+		or L.RAIDS_TAB:format(L.RAIDS_WEEKDAY[t.wday], t.day, t.hour, t.min)
 	local waiting = #ns.Raids.Signups(raid.id, "pending")
 	if waiting > 0 then text = text .. " " .. ORANGE .. "(" .. waiting .. ")|r" end
 	return text

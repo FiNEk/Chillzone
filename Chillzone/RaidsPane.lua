@@ -1,6 +1,6 @@
 -- Chillzone: расписание рейдов на вкладке «Группы» (логика — Raids.lua). Панель встаёт на место
 -- правой панели «Групп», как осмотр снаряжения: форма нового рейда или правки и свои рейды —
--- вкладками сверху (у автора их до трёх), у выбранного — когда сбор, сохранение, кто ждёт решения
+-- вкладками сверху (у автора их до пяти), у выбранного — когда сбор, сохранение, кто ждёт решения
 -- (принять ролью, отклонить, закрыть запись), состав («Позвать всех»), кому закрыта запись и прошлый
 -- состав («Позвать в сети»). Открывают её кнопка «Запланировать рейд» или «Мои рейды» справа на
 -- «Группах» и щелчок по своему рейду на доске. Правый щелчок по игроку своего рейда — меню со всеми
@@ -10,7 +10,7 @@
 -- на доске и в подробностях ведёт Pane.Act.
 --
 -- Время сбора игрок задаёт по своим часам: день — в календаре на месяц (недели по строкам с понедельника,
--- выбрать можно сегодня и ещё две недели вперёд, другой месяц — стрелками, как в календаре игры), часы и
+-- выбрать можно сегодня и ещё четыре недели вперёд, другой месяц — стрелками, как в календаре игры), часы и
 -- минуты — в полях; колесо мыши, стрелки у поля и стрелки вверх и вниз на клавиатуре меняют их. В рейд
 -- уходит серверное время (time() от местной даты), каждый получатель показывает его по своим часам.
 -- «Кого ищем» — числа в полях: сколько всего каждой роли без автора; их сумма не больше мест без
@@ -36,7 +36,7 @@ local CAL_W = 7 * CELL_W + 6 * CELL_GAP
 local RIGHT_X = CAL_W + 14
 local MONTH_ARROW = "Interface\\Buttons\\UI-SpellbookIcon-%sPage-%s" -- как у календаря игры
 local HOUR_DEFAULT, MINUTE_STEP = 20, 5 -- пустое поле часов колесо крутит от 20; минуты — по 5
-local TAB_W, NEW_TAB_W = 92, 64
+local TAB_W, NEW_TAB_W, TAB_FULL = 92, 64, 80 -- вкладка уже TAB_FULL — подпись без времени
 local HEADER_H, PLAYER_H, NONE_H, SECTION_GAP = 22, 30, 40, 8 -- списки своего рейда
 local ICON_W = 18 -- кнопки в строке игрока
 local CONFIRM = 5 -- секунд на второе нажатие «Отменить рейд»
@@ -679,21 +679,26 @@ local function BuildView()
 	view.close:SetPoint("BOTTOMRIGHT", 0, 2)
 end
 
+-- Вкладки делят ширину панели: при четырёх-пяти рейдах они уже и подписаны только днём, время — в
+-- подсказке.
 local function RenderTabs()
 	local mine, list = Raids.Mine(), {}
+	local new = #mine < C.RAIDS_MINE and Raids.CanPlan()
+	local free = sideW - (new and NEW_TAB_W + 3 or 0) - 3 * math.max(0, #mine - 1)
+	local w = math.min(TAB_W, math.floor(free / math.max(1, #mine)))
 	for i, raid in ipairs(mine) do
 		local t = Tab(i)
 		t.raid = raid.id
-		t.label:SetText(Views.RaidTab(raid))
-		t.w = TAB_W
-		t:SetSize(TAB_W, 20)
+		t.label:SetText(Views.RaidTab(raid, w < TAB_FULL))
+		t.w = w
+		t:SetSize(w, 20)
 		t.tip = UI.TipText(raid.title, Views.RaidWhen(raid.start))
 		UI.Mark(t, raid.id == current)
 		t:Show()
 		list[#list + 1] = t
 	end
 	local n = #mine
-	if n < C.RAIDS_MINE and Raids.CanPlan() then
+	if new then
 		n = n + 1
 		local t = Tab(n)
 		t.raid = false
@@ -892,7 +897,7 @@ function Pane.Build(parent, width, changed)
 	frame:Hide()
 	Pane.frames = {
 		frame = frame, form = form, view = view, card = card, headers = headerRows, players = playerRows, nones = noneRows,
-		tabs = tabs,
+		tabs = tabs, width = sideW,
 	}
 	return frame
 end

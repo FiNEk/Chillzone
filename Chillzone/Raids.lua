@@ -64,7 +64,7 @@ local sealing, dirty = {}, {} -- [номер своего рейда]: идёт 
 local firstAt -- после входа свои рейды уходят не раньше
 local lastPlan = -1e9
 local lastServe, lastServeMine = -1e9, -1e9
-local saves = {} -- мои сохранения в рейдах: { name, id, instance, progress, total, reset }
+local saves = {} -- мои сохранения в рейдах: { name, id, instance, progress, total, resetAt (серверное время, nil — неизвестно) }
 local told = {} -- [ключ автора] = true: в журнал уже написано, что его рейд не принят без права
 local guildKey -- гильдия, при которой собрано расписание
 local heard = {} -- [ключ игрока#номер рейда] = когда автор слышал запись: повтор чаще RAIDS_SIGN_GAP / 2 не слушаю
@@ -183,11 +183,14 @@ local function ReadSaves()
 	local out = {}
 	if type(GetNumSavedInstances) ~= "function" or type(GetSavedInstanceInfo) ~= "function" then return out end
 	local ok, n = pcall(GetNumSavedInstances)
+	local now = ns.ServerTime()
 	for i = 1, ok and tonumber(n) or 0 do
 		local got, name, id, reset, _, locked, _, _, isRaid, _, _, total, progress, _, instance = pcall(GetSavedInstanceInfo, i)
 		if got and type(name) == "string" and name ~= "" and isRaid and locked and tonumber(id) then
+			-- Игра называет, сколько секунд осталось до сброса сохранения.
+			local left = tonumber(reset) or 0
 			out[#out + 1] = {
-				name = name, id = tonumber(id), reset = tonumber(reset) or 0, progress = tonumber(progress) or 0,
+				name = name, id = tonumber(id), resetAt = left > 0 and now + left or nil, progress = tonumber(progress) or 0,
 				total = tonumber(total) or 0, instance = tonumber(instance) or 0,
 			}
 		end
@@ -206,10 +209,17 @@ local function SaveFor(title)
 	end
 end
 
--- Сохранения моих рейдов: моё сохранение в их подземелье. Изменившиеся уйдут правкой.
+-- Будет ли сохранение s ещё действовать к сбору start: после сброса оно ничего не значит.
+local function Lasts(s, start)
+	return not s.resetAt or start < s.resetAt
+end
+
+-- Сохранения моих рейдов: моё сохранение в их подземелье, если оно не сбросится до сбора. Изменившиеся
+-- уйдут правкой.
 local function RefreshLocks()
 	for _, raid in ipairs(saved and saved.mine or {}) do
 		local s = SaveFor(raid.title)
+		if s and not Lasts(s, raid.start) then s = nil end
 		local lock = s and { instance = s.instance, id = s.id, progress = s.progress, total = s.total } or nil
 		if Codec.EncodeRaidLock(raid.lock) ~= Codec.EncodeRaidLock(lock) then
 			raid.lock = lock
@@ -219,12 +229,13 @@ local function RefreshLocks()
 end
 
 -- Я и рейд e: "in" — сохранён в этом же рейде, "other" — в другом рейде того же подземелья, nil —
--- не сохранён. Сравнение по номеру инстанса и сохранения, без номера — по названию подземелья.
+-- не сохранён или моё сохранение сбросится до сбора. Сравнение по номеру инстанса и сохранения, без
+-- номера — по названию подземелья.
 function Raids.SaveState(e)
 	for _, s in ipairs(saves) do
 		local lock = e.lock
 		local same = (lock and lock.instance > 0 and s.instance == lock.instance) or Matches(e.title, s.name)
-		if same then
+		if same and Lasts(s, e.start) then
 			if lock and lock.id == s.id then return "in" end
 			return "other"
 		end

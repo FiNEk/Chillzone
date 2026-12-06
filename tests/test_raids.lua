@@ -1,5 +1,5 @@
 -- Расписание рейдов: формат G2, право планировать, расписание в своей и чужой гильдии, хранение и
--- ответ на GQ, отмена и срок, до трёх рейдов у автора, сохранения и прошлый состав, вкладка и форма;
+-- ответ на GQ, отмена и срок, до пяти рейдов у автора, сохранения и прошлый состав, вкладка и форма;
 -- запись заранее (GB, GC, GD) и решения автора: принять ролью, отклонить, закрыть запись.
 local T = ...
 local Wow = assert(loadfile(T.ROOT .. "/tests/wow.lua"))(T)
@@ -297,40 +297,68 @@ T.test("raids: правка, повтор, отмена и срок; места 
 	T.eq(why, "title")
 end)
 
-T.test("raids: у автора до трёх рейдов, получатели держат их отдельно", function()
+T.test("raids: у автора до пяти рейдов, получатели держат их отдельно, вкладки помещаются", function()
 	local w, c = Build()
 	local C, L = c.K.ns.Config, c.K.ns.L
 	local R = c.K.ns.Raids
 	local now = c.K.ns.ServerTime()
+	local M = C.RAIDS_MINE
+	local TITLES = { "Огненные Недра", "Логово Ониксии", "Логово Крыла Тьмы", "Руины Ан'Киража", "Храм Ан'Киража",
+		"Наксрамас", "Зул'Гуруб" }
+	T.ok(M >= 3 and M <= 5, "названий хватает")
 	local ids = {}
-	for i, title in ipairs({ "Огненные Недра", "Логово Ониксии", "Логово Крыла Тьмы" }) do
-		local ok, id = R.Plan(Spec(c.K, { title = title, start = now + i * 86400 }))
-		T.ok(ok, title)
+	for i = 1, M do
+		local ok, id = R.Plan(Spec(c.K, { title = TITLES[i], start = now + i * 86400 }))
+		T.ok(ok, TITLES[i])
 		ids[i] = id
 		local wait
-		ok, wait = R.Plan(Spec(c.K, { title = "ещё", start = now + 5 * 86400 }))
+		ok, wait = R.Plan(Spec(c.K, { title = "ещё", start = now + 9 * 86400 }))
 		T.no(ok)
-		T.eq(wait, i < 3 and "wait" or "limit", "новый — не чаще RAIDS_PLAN_GAP и не больше трёх")
+		T.eq(wait, i < M and "wait" or "limit", "новый — не чаще RAIDS_PLAN_GAP и не больше RAIDS_MINE")
 		w:Run(C.RAIDS_PLAN_GAP + 1)
 	end
-	local ok, why, arg = R.Plan(Spec(c.K, { title = "Четвёртый", start = now + 5 * 86400 }))
+	local ok, why, arg = R.Plan(Spec(c.K, { title = "Лишний", start = now + 9 * 86400 }))
 	T.no(ok)
 	T.eq(why, "limit")
-	T.eq(c.K.ns.Views.RaidWhy(why, arg), L.RAIDS_WHY_LIMIT:format(3))
-	T.eq(#R.Mine(), 3)
+	T.eq(c.K.ns.Views.RaidWhy(why, arg), L.RAIDS_WHY_LIMIT:format(M))
+	T.eq(#R.Mine(), M)
 	T.ok(ids[1] ~= ids[2] and ids[2] ~= ids[3], "у каждого рейда свой номер")
+	-- Вкладки всех рейдов помещаются в панель; узкие подписаны только днём, время — в подсказке.
+	c.K.ns.UI.Toggle("groups")
+	c.K.ns.RaidsPane.Open()
+	local rp = c.K.ns.RaidsPane.frames
+	local width, shown = -3, 0
+	for _, tab in ipairs(rp.tabs) do
+		if tab:IsShown() then
+			shown = shown + 1
+			width = width + tab.w + 3
+			T.ok(tab.raid, "вкладки «+ Новый» при пяти рейдах нет")
+		end
+	end
+	T.eq(shown, M)
+	T.ok(width <= rp.width, "вкладки не шире панели: " .. width)
+	local first = os.date("*t", R.Mine()[1].start)
+	T.eq(rp.tabs[1].label:GetText(), L.RAIDS_TAB_SHORT:format(L.RAIDS_WEEKDAY[first.wday], first.day))
+	T.ok(Tip(c.K, rp.tabs[1]):find(c.K.ns.Views.RaidWhen(R.Mine()[1].start), 1, true), "время — в подсказке")
 	w:Run(30)
 	local seen = SeenAll(c.V, c.K)
-	T.eq(#seen, 3)
+	T.eq(#seen, M)
 	T.eq(seen[2].title, "Логово Ониксии")
 	c.V.ns.UI.Toggle("groups")
-	T.ok(Header(c.V, L.RAIDS_SECTION:format(3)))
+	T.ok(Header(c.V, L.RAIDS_SECTION:format(M)))
 	T.ok(RaidRow(c.V, c.K, "Логово Крыла Тьмы"))
-	-- Отмена второго не трогает остальные.
+	-- Отмена второго не трогает остальные; вкладка «+ Новый» вернулась, все снова помещаются.
 	T.ok(R.Cancel(ids[2]))
+	c.K.ns.GroupsPane.Render()
+	width, shown = -3, 0
+	for _, tab in ipairs(rp.tabs) do
+		if tab:IsShown() then shown, width = shown + 1, width + tab.w + 3 end
+	end
+	T.eq(shown, M)
+	T.ok(width <= rp.width, "с «+ Новым» тоже: " .. width)
 	w:Run(15)
 	seen = SeenAll(c.V, c.K)
-	T.eq(#seen, 2)
+	T.eq(#seen, M - 1)
 	T.eq(seen[1].title, "Огненные Недра")
 	T.eq(seen[2].title, "Логово Крыла Тьмы")
 	-- Правка третьего — у него, первый прежний.
@@ -339,24 +367,26 @@ T.test("raids: у автора до трёх рейдов, получатели 
 	seen = SeenAll(c.V, c.K)
 	T.eq(seen[2].note, "с огнестойкостью")
 	T.eq(seen[1].note, "сбор у входа")
-	-- Ещё рейд, а его отмена до получателей не дошла: у автора снова два, у получателей три.
-	ok, ids[4] = R.Plan(Spec(c.K, { title = "Зул'Гуруб", start = now + 4 * 86400 }))
+	-- Ещё рейд, а его отмена до получателей не дошла: у автора снова M - 1, у получателей M.
+	ok, ids[M + 1] = R.Plan(Spec(c.K, { title = TITLES[M + 2], start = now + (M + 1) * 86400 }))
 	T.ok(ok)
 	w:Run(30)
-	T.eq(#SeenAll(c.V, c.K), 3)
+	T.eq(#SeenAll(c.V, c.K), M)
 	local mine = c.K.ns.char.raids.mine
 	for i = #mine, 1, -1 do
-		if mine[i].id == ids[4] then table.remove(mine, i) end
+		if mine[i].id == ids[M + 1] then table.remove(mine, i) end
 	end
 	-- Живые рейды повторяются, потерянный — нет. Новый рейд автора вытесняет у получателя тот, что
 	-- дольше всех не повторялся.
 	w:Run(C.RAIDS_EVERY * 60 + 60)
-	ok = R.Plan(Spec(c.K, { title = "Наксрамас", start = now + 5 * 86400 }))
+	ok = R.Plan(Spec(c.K, { title = TITLES[M + 1], start = now + (M + 2) * 86400 }))
 	T.ok(ok)
 	w:Run(30)
-	local titles = {}
+	local titles, want = {}, { TITLES[1] }
+	for i = 3, M do want[#want + 1] = TITLES[i] end
+	want[#want + 1] = TITLES[M + 1]
 	for _, e in ipairs(SeenAll(c.V, c.K)) do titles[#titles + 1] = e.title end
-	T.same(titles, { "Огненные Недра", "Логово Крыла Тьмы", "Наксрамас" })
+	T.same(titles, want)
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
@@ -428,6 +458,38 @@ T.test("raids: сохранение автора — «вы в этом рейд
 	c.K:Fire("UPDATE_INSTANCE_INFO")
 	w:Run(c.K.ns.Config.RAIDS_UPDATE_GAP + 10)
 	T.eq(Seen(c.V, c.K).lock.progress, 4)
+end)
+
+T.test("raids: сохранение, которое сбросится до сбора, ничего не значит", function()
+	local w, c = Build()
+	local L = c.K.ns.L
+	-- Сброс через сутки, рейд — через двое.
+	c.K.saves = { { name = "Огненные Недра", id = 77001, instance = 409, progress = 3, total = 10, reset = 86400 } }
+	c.A.saves = { { name = "Огненные Недра", id = 77001, instance = 409, progress = 3, total = 10, reset = 86400 } }
+	c.V.saves = { { name = "Огненные Недра", id = 88002, instance = 409, progress = 1, total = 10, reset = 86400 } }
+	for _, cl in ipairs({ c.K, c.A, c.V }) do cl:Fire("UPDATE_INSTANCE_INFO") end
+	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { title = "Огненные Недра" })))
+	w:Run(30)
+	T.no(Mine(c.K).lock, "сохранение автора к сбору сбросится: рейд пойдёт с нуля")
+	T.no(c.A.ns.Raids.SaveState(Seen(c.A, c.K)), "и Арагорна тоже")
+	T.no(c.V.ns.Raids.SaveState(Seen(c.V, c.K)), "Вера к сбору свободна")
+	c.V.ns.UI.Toggle("groups")
+	c.V.ns.GroupsPane.frames.only[2]:Click()
+	local row = RaidRow(c.V, c.K)
+	T.ok(row, "«Подхожу» рейд не прячет")
+	T.no(row.detail:GetText():find(L.RAIDS_SAVE_OTHER, 1, true), "и «сохранены в другом» не пишет")
+	-- Сохранение Веры продлили (сброс через неделю): к сбору оно ещё действует.
+	c.V.saves[1].reset = 7 * 86400
+	c.V:Fire("UPDATE_INSTANCE_INFO")
+	w:Run(1)
+	T.eq(c.V.ns.Raids.SaveState(Seen(c.V, c.K)), "other")
+	-- Автор переносит рейд до сброса: его сохранение снова в рейде.
+	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { id = Mine(c.K).id, title = "Огненные Недра",
+		start = c.K.ns.ServerTime() + 3600 })))
+	T.same(Mine(c.K).lock, { instance = 409, id = 77001, progress = 3, total = 10 })
+	w:Run(c.K.ns.Config.RAIDS_UPDATE_GAP + 10)
+	T.eq(c.A.ns.Raids.SaveState(Seen(c.A, c.K)), "in")
+	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
 T.test("raids: прошлый состав запоминается на боссе, «Позвать в сети» зовёт тех, кто в игре", function()
@@ -686,22 +748,23 @@ T.test("raids pane: календарь на месяц, колесо и стре
 		T.ok(Tip(c.K, yesterday):find(L.RAIDS_DAY_CLOSED_TIP, 1, true), "подсказка — почему")
 	end
 	T.no(Tip(c.K, today):find(L.RAIDS_DAY_CLOSED_TIP, 1, true), "у доступного дня подсказки нет")
-	-- Две недели: тринадцатый день от сегодня можно, четырнадцатый — нет.
-	T.ok(Day(rp, 13).open, "через тринадцать дней — можно")
-	local far = Day(rp, 14)
-	if far then T.no(far.open, "через две недели — нельзя") end
+	-- Четыре недели: последний день срока можно, следующий — нет.
+	local open = math.floor(c.K.ns.Config.RAIDS_AHEAD / 86400)
+	T.ok(Day(rp, open - 1).open, "последний день срока — можно")
+	local far = Day(rp, open)
+	if far then T.no(far.open, "дальше срока — нельзя") end
 	-- Стрелки: раньше месяца сегодняшнего дня и позже последнего доступного — некуда.
 	Day(rp, 0)
 	T.eq(form.prev.enabled, false, "в прошлый месяц нельзя")
 	form.prev:Click()
 	T.eq(form.month:GetText(), Title(now))
-	local lastOpen = DateOf(13)
+	local lastOpen = DateOf(open - 1)
 	if lastOpen.month ~= now.month then
 		T.eq(form.next.enabled, true)
 		form.next:Click()
 		T.eq(form.month:GetText(), Title(lastOpen))
 		T.eq(form.prev.enabled, true)
-		T.eq(form.next.enabled, false, "дальше двух недель — нельзя")
+		T.eq(form.next.enabled, false, "дальше срока — нельзя")
 		form.next:Click()
 		T.eq(form.month:GetText(), Title(lastOpen))
 	else
