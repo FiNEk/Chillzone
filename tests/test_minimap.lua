@@ -68,6 +68,7 @@ local function Harness(saved, loginFirst)
 		end,
 		Views = { MinimapTip = function(tt) h.tip = tt end },
 		Groups = { Waiting = function() return h.waiting or 0 end },
+		Raids = { Waiting = function() return h.raidsWaiting or 0 end },
 	}
 	ns.Map = { SetEnabled = function(on) ns.db.settings.showMap = on end }
 	T.load(LIBS, env, ns)
@@ -182,6 +183,13 @@ T.test("minimap: кружок заявок без ответа горит на �
 	h.ns.UI.UpdateMinimapButton()
 	T.ok(h.ns.UI.minimapBadge:IsShown(), "повторное обновление кнопки тоже зажигает кружок")
 	T.eq(h.ns.UI.minimapBadge.text.label, "2")
+	h.raidsWaiting = 1
+	h.events.GROUPS()
+	T.eq(badge.text.label, "3", "записи в рейд, ждущие решения, считаются вместе с заявками")
+	h.waiting = 0
+	h.events.GROUPS()
+	T.ok(badge:IsShown(), "одни записи в рейд тоже зажигают кружок")
+	T.eq(badge.text.label, "1")
 	T.eq(#h.errors, 0)
 end)
 

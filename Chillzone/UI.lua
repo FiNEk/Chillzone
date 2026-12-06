@@ -815,7 +815,7 @@ local function ShowBadge(f, n)
 end
 
 function UI.UpdateBadges()
-	local n = ns.Groups.Waiting()
+	local n = ns.Groups.Waiting() + ns.Raids.Waiting()
 	ShowBadge(minimapBadge, n)
 	ShowBadge(tabs.groups and tabs.groups.badge, n)
 end
@@ -859,6 +859,8 @@ local function SideTab(def)
 			local count, waiting = ns.Groups.Count(), ns.Groups.Waiting()
 			tt:AddLine(count > 0 and L.TAB_GROUPS_COUNT:format(count) or L[def.text], 1, 1, 1)
 			if waiting > 0 then tt:AddLine(L.GROUPS_WAITING:format(waiting), 1, 0.5, 0.25) end
+			local raids = ns.Raids.Waiting()
+			if raids > 0 then tt:AddLine(L.RAIDS_WAITING:format(raids), 1, 0.5, 0.25) end
 			return
 		end
 		if def.key == "crafters" then
@@ -1306,7 +1308,7 @@ function UI.UpdateMinimapButton()
 					if button == "RightButton" then ns.Map.SetEnabled(not ns.db.settings.showMap)
 					elseif button == "LeftButton" then
 						-- Пока горит кружок заявок, окно открывается сразу на «Группах».
-						local groups = ns.Groups.Waiting() > 0 and UI.Current() ~= "groups"
+						local groups = ns.Groups.Waiting() + ns.Raids.Waiting() > 0 and UI.Current() ~= "groups"
 						UI.Toggle(groups and "groups" or nil)
 					end
 				end)

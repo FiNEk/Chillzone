@@ -200,6 +200,13 @@ MarkUnavailable = function(key, why)
 	ns.Fire("WHISPER_UNAVAILABLE", key)
 end
 
+-- Адресат снова в игре по другому признаку, чем его собственное сообщение (свежий подписанный им
+-- пакет через реле): шептать ему снова можно, не дожидаясь RELAY_DOWN.
+function Comm.Reachable(target)
+	local key = U.Key(target)
+	if key then unavailable[key] = nil end
+end
+
 ---------------------------------------------------------------------------
 -- «Нет такого игрока» относится ко всем служебным шёпотам, включая обмен ключами.
 -- На Forever серверная строка может отличаться от локализованного шаблона клиента.
@@ -514,7 +521,12 @@ function Comm.Dispatch(msg, sender, dist, ctx)
 				msg, kind, ctx.wrapped = card, "W1", true
 			else
 				local wish = Codec.UnwrapWish(msg)
-				if wish then msg, kind, ctx.wrapped = wish, "V1", true end
+				if wish then
+					msg, kind, ctx.wrapped = wish, "V1", true
+				else
+					local raid = Codec.UnwrapRaid(msg)
+					if raid then msg, kind, ctx.wrapped = raid, "G2", true end
+				end
 			end
 		end
 	end

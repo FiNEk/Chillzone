@@ -38,14 +38,54 @@
 --                  класса (-- — неизвестен), роль T, H, D (- — не указана) и сколько таких; всего
 --                  не больше 40. Больше GROUP_COMP байт — только роли, классы "--". Прежние
 --                  версии поле не читают: их шаблон кончается примечанием.
+--           ilvl   после 0.20.1, после состава (у P состав пустой): средний уровень надетых
+--                  предметов автора, 0 или пусто — неизвестен; у G за ним imin — нужный уровень
+--                  предметов, 0 или пусто — любой. Нули в конце не пишутся. Прежние версии поля
+--                  не читают.
 --         Подписывается и идёт как чат: S1 по GUILD своей гильдии и через реле (режим P).
 --         Через реле — ещё и второй подписью в конверте строки чата (после 0.14.0):
 --           M1~A~guild~G1~...   guild — та же, что внутри G1. Реле и репортёры 0.13.1 и
 --                               старше пересылают его как строку чата и сами отбрасывают
 --                               (третье поле не номер), а новые клиенты читают вложенное G1.
 --         GQ~ по GUILD — вошедший просит объявления заново.
---         GA~id~fp~guild~class~level~t.h.d~note (заявка) · GW~id (отзыв) · GR~id~A|I|D (ответ:
---         записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
+--         GA~id~fp~guild~class~level~t.h.d~note[~ilvl] (заявка; ilvl — средний уровень надетых
+--         предметов, после 0.20.1, прежние версии его не читают) · GW~id (отзыв) · GR~id~A|I|D
+--         (ответ: записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
+-- Расписание рейдов (Raids.lua, после 0.20.1):
+--         G2~R~id~guild~class~level~start~size~cap~t.h.d~min~imin~title~note[~lock] ·
+--         G2~X~id~guild (рейд отменён)
+--           id     серверное время, когда рейд запланирован: номер рейда у автора (их у него
+--                  до трёх), по нему запись находит рейд
+--           start  серверное время начала, десятичное
+--           size   сколько уже в составе вместе с автором (принятые), cap — сколько всего мест
+--           t.h.d  сколько ещё нужно танков, лекарей и бойцов; min и imin — уровень и уровень
+--                  предметов от (0 — любой)
+--           title  и note — свободный текст автора без "~" и "|"
+--           lock   сохранение автора в этом рейде: инстанс:номер:убито:всего (номер инстанса и
+--                  номер сохранения игры), пусто — сохранения нет. Номер игроку не показывается:
+--                  по нему клиент видит, в этом ли рейде он сам сохранён.
+--         Идёт, как карточка мастера, только в конверте строки чата M1~A~guild~G2~..., подписанном
+--         как M1: S1 по GUILD своей гильдии и через реле (режим P). Реле, репортёры и чат 0.20.1 и
+--         старше пересылают его и молча отбрасывают. Подписать рейд может только глава, офицер или
+--         связной (роль в сертификате подписи).
+--         GS~<S1 с конвертом G2> по GUILD — сохранённый рейд в ответ на GQ: его отдаёт репортёр,
+--         пока автор не в игре. Подпись проверяется как у пакета автора.
+--         GB~id~fp~guild~class~level~t.h.d~note[~ilvl] (запись в рейд заранее, поля — как у GA) ·
+--         GC~id (выписаться) · GD~id~W|A|D|B|F[~role] (ответ автора: ждёт решения, принят ролью
+--         role — t, h или d, отклонена, запись закрыта, мест нет) — шёпотом напрямую, без реле.
+--         Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
+-- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
+--         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
+--         EL~class~level~ilvl~slot:item,...[~display~hide[~race~sex]]
+--                                     ответ: класс и уровень ответившего, средний уровень надетых
+--                                     предметов (0 — неизвестен) и надетое по ячейкам игры 1-19 по
+--                                     возрастанию: номер ячейки и номер предмета, без чар и суффиксов;
+--                                     display — номер облика тела (C_PlayerInfo.GetNativeDisplayID, 0 —
+--                                     неизвестен); hide — H, если шлем скрыт, C — плащ (ShowingHelm,
+--                                     ShowingCloak); race — номер расы игры (UnitRace), sex — пол (UnitSex:
+--                                     2 — мужской, 3 — женский, 0 — неизвестен). По расе и облику зритель
+--                                     рисует модель, нет обоих — модели нет.
+--                                     Поля после предметов не мешают: их добавят следующие версии.
 -- Мастера: W1~C~st~guild~class~level~profs~note · W1~X~st~guild (карточка снята)   (после 0.14.2)
 --           st     серверное время последней правки карточки, десятичное
 --           profs  id:skill:max:n:hash[:show[:specs]][,...] — не больше CRAFT_PROFS профессий:
@@ -568,6 +608,7 @@ Codec.GROUP_APPLY_NOTE = 80
 Codec.GROUP_CAP = 40 -- мест в рейде
 Codec.GROUP_EVERY_MAX = 60
 Codec.GROUP_COMP = 60 -- байт на состав с классами; длиннее — только роли, остальное отдаётся примечанию
+Codec.GROUP_ILVL = 999 -- средний уровень предметов: больше не бывает
 local GROUP_TIME_MAX = 4102444800 -- 2100 год: серверное время размещения
 
 local function IsTail(b)
@@ -664,10 +705,16 @@ function Codec.DecodeComp(s)
 	return out, total
 end
 
+-- Уровень предметов на проводе: 0 — неизвестен или не нужен.
+local function ilvlOf(v)
+	return bounded(v, 0, Codec.GROUP_ILVL)
+end
+
 -- l: { mode, id, guild, class, level, kind, roles = { t, h, d }, size, cap, min, every, title, note,
--- comp }. nil — нет номера, гильдии или (у группы) названия. comp — состав, как у EncodeComp, только
--- у группы; длиннее GROUP_COMP байт он уходит без классов. Примечание укорачивается, чтобы всё
--- сообщение уместилось в 255 байт.
+-- comp, ilvl, minIlvl }. nil — нет номера, гильдии или (у группы) названия. comp — состав, как у
+-- EncodeComp, только у группы; длиннее GROUP_COMP байт он уходит без классов. ilvl — средний уровень
+-- предметов автора, minIlvl — нужный уровень предметов (только у группы). Примечание укорачивается,
+-- чтобы всё сообщение уместилось в 255 байт.
 function Codec.EncodeGroup(l)
 	local guild = clean(l.guild)
 	local id = groupId(tostring(floor(tonumber(l.id) or 0)))
@@ -680,15 +727,19 @@ function Codec.EncodeGroup(l)
 		bounded(l.level, 0, 255), Codec.GROUP_KINDS[l.kind] and l.kind or "O", encRoles(l.roles),
 		bounded(l.size, 1, Codec.GROUP_CAP), bounded(l.cap, 0, Codec.GROUP_CAP), bounded(l.min, 0, 255),
 		bounded(l.every, 1, Codec.GROUP_EVERY_MAX))
-	local comp = l.mode == "G" and Codec.GroupComp(l.comp) or ""
-	if comp ~= "" then comp = "~" .. comp end
-	local note = Codec.GroupText(l.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #comp))
-	return head .. title .. "~" .. note .. comp
+	-- Хвост после примечания: состав, уровень предметов автора и нужный; пустые поля в конце не пишутся.
+	local ilvl, minIlvl = ilvlOf(l.ilvl), l.mode == "G" and ilvlOf(l.minIlvl) or 0
+	local fields = { l.mode == "G" and Codec.GroupComp(l.comp) or "", ilvl > 0 and tostring(ilvl) or "",
+		minIlvl > 0 and tostring(minIlvl) or "" }
+	while #fields > 0 and fields[#fields] == "" do fields[#fields] = nil end
+	local tail = #fields > 0 and ("~" .. table.concat(fields, "~")) or ""
+	local note = Codec.GroupText(l.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #tail))
+	return head .. title .. "~" .. note .. tail
 end
 
 -- Таблица как у EncodeGroup или nil. Незнакомый вид места читается как «прочее», поля после
--- состава не мешают: их добавят следующие версии. Испорченный состав отбрасывается, объявление
--- остаётся; без состава comp нет.
+-- уровня предметов не мешают: их добавят следующие версии. Испорченный состав отбрасывается,
+-- объявление остаётся; без состава comp нет. ilvl и minIlvl есть, только если больше нуля.
 function Codec.DecodeGroup(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
 	local mode, rawId, rest = s:match("^G1~([GPX])~(%d+)~(.+)$")
@@ -704,13 +755,18 @@ function Codec.DecodeGroup(s)
 	if not guild or LongGuild(guild) then return nil end
 	title = Codec.GroupText(title, Codec.GROUP_TITLE)
 	if title == "" and mode == "G" then return nil end
+	-- Хвост: состав, уровень предметов автора, нужный уровень предметов. Испорченное число — как пусто.
+	local comp, rawIlvl, rawMin = rest:match("^~([^~]*)~?([^~]*)~?([^~]*)", after)
+	local ilvl = rawIlvl and rawIlvl:find("^%d%d?%d?$") and tonumber(rawIlvl) or 0
+	local minIlvl = mode == "G" and rawMin and rawMin:find("^%d%d?%d?$") and tonumber(rawMin) or 0
 	return {
 		mode = mode, id = id, guild = guild, class = classFile(class), level = bounded(level, 0, 255),
 		kind = Codec.GROUP_KINDS[kind] and kind or "O", roles = decRoles(t, h, d),
 		size = bounded(size, 1, Codec.GROUP_CAP), cap = bounded(cap, 0, Codec.GROUP_CAP),
 		min = bounded(min, 0, 255), every = bounded(every, 1, Codec.GROUP_EVERY_MAX),
 		title = title, note = Codec.GroupText(note, Codec.GROUP_NOTE),
-		comp = mode == "G" and Codec.DecodeComp(rest:match("^~([^~]*)", after)) or nil,
+		comp = mode == "G" and Codec.DecodeComp(comp) or nil,
+		ilvl = ilvl > 0 and ilvl or nil, minIlvl = minIlvl > 0 and minIlvl or nil,
 	}
 end
 
@@ -730,21 +786,26 @@ function Codec.UnwrapGroup(s)
 	return msg, guild
 end
 
--- Заявка в группу: шёпотом автору объявления. fp — отпечаток сертификата просящего.
-function Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note)
+-- Заявка в группу: шёпотом автору объявления. fp — отпечаток сертификата просящего, ilvl —
+-- средний уровень его надетых предметов (0 — неизвестен, поле не пишется).
+function Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note, ilvl)
+	ilvl = ilvlOf(ilvl)
 	return ("GA~%d~%s~%s~%s~%d~%s~"):format(id, fp, clean(guild), classCode(class), bounded(level, 0, 255), encRoles(roles))
-		.. Codec.GroupText(note, Codec.GROUP_APPLY_NOTE)
+		.. Codec.GroupText(note, Codec.GROUP_APPLY_NOTE) .. (ilvl > 0 and ("~" .. ilvl) or "")
 end
 
 function Codec.DecodeGroupApply(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
-	local rawId, fp, guild, class, level, t, h, d, note = s:match(
-		"^GA~(%d+)~([%w_-]+)~([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~([^~]*)")
+	local rawId, fp, guild, class, level, t, h, d, note, after = s:match(
+		"^GA~(%d+)~([%w_-]+)~([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~([^~]*)()")
 	local id = groupId(rawId)
 	if not id or LongGuild(guild) then return nil end
+	local raw = s:match("^~([^~]*)", after)
+	local ilvl = raw and raw:find("^%d%d?%d?$") and tonumber(raw) or 0
 	return {
 		id = id, fp = fp, guild = guild, class = classFile(class), level = bounded(level, 0, 255),
 		roles = decRoles(t, h, d), note = Codec.GroupText(note, Codec.GROUP_APPLY_NOTE),
+		ilvl = ilvl > 0 and ilvl or nil,
 	}
 end
 
@@ -767,6 +828,198 @@ function Codec.DecodeGroupReply(s)
 	local id = groupId(rawId)
 	if not id then return nil end
 	return id, answer
+end
+
+---------------------------------------------------------------------------
+-- Осмотр снаряжения (Inspect.lua): просьба EQ и ответ EL. Только номера предметов: ссылка
+-- предмета на Forever приходит без кодов, чар и суффиксов у игры не узнать.
+---------------------------------------------------------------------------
+Codec.GEAR_SLOTS = 19 -- ячейки снаряжения игры: 1 — голова, ..., 18 — дальний бой, 19 — гербовая накидка
+Codec.GEAR_ITEM_MAX = 9999999
+
+function Codec.EncodeGearQuery(fp)
+	return "EQ~" .. fp
+end
+
+-- fp или nil.
+function Codec.DecodeGearQuery(s)
+	return type(s) == "string" and s:match("^EQ~([%w_-]+)$") or nil
+end
+
+Codec.GEAR_DISPLAY_MAX = 9999999 -- номер облика тела: до семи цифр
+Codec.GEAR_RACE_MAX = 99 -- номер расы игры: до двух цифр
+
+-- g: { class, level, ilvl, items = { [ячейка] = номер предмета }, display, hideHelm, hideCloak, race, sex }.
+-- Пустые и неверные ячейки не пишутся. Все 19 ячеек с семизначными номерами, облик и раса — 238 байт.
+function Codec.EncodeGear(g)
+	local items = {}
+	for slot = 1, Codec.GEAR_SLOTS do
+		local item = g.items and tonumber(g.items[slot])
+		if item and item >= 1 and item <= Codec.GEAR_ITEM_MAX and item == floor(item) then
+			items[#items + 1] = slot .. ":" .. item
+		end
+	end
+	local display, race = tonumber(g.display), tonumber(g.race)
+	if not (display and display >= 1 and display <= Codec.GEAR_DISPLAY_MAX and display == floor(display)) then display = nil end
+	if not (race and race >= 1 and race <= Codec.GEAR_RACE_MAX and race == floor(race)) then race = nil end
+	local tail = ""
+	if display or race then
+		tail = ("~%d~%s%s"):format(display or 0, g.hideHelm and "H" or "", g.hideCloak and "C" or "")
+	end
+	if race then tail = tail .. ("~%d~%d"):format(race, (g.sex == 2 or g.sex == 3) and g.sex or 0) end
+	return ("EL~%s~%d~%d~%s"):format(classCode(g.class), bounded(g.level, 0, 255), ilvlOf(g.ilvl), concat(items, ",")) .. tail
+end
+
+-- { class, level, ilvl, items = { [ячейка] = номер }, display, hideHelm, hideCloak, race, sex } или nil;
+-- ilvl, display, race и sex нет, если они неизвестны. Испорченная запись, повтор ячейки или ячейка вне 1-19 отбрасывают
+-- весь ответ.
+function Codec.DecodeGear(s)
+	if type(s) ~= "string" or #s > 255 then return nil end
+	local class, level, ilvl, body, after = s:match("^EL~(%u?%u?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)()")
+	if not class then return nil end
+	local items = {}
+	for entry in body:gmatch("[^,]+") do
+		local slot, item = entry:match("^(%d%d?):(%d%d?%d?%d?%d?%d?%d?)$")
+		slot, item = tonumber(slot), tonumber(item)
+		if not slot or slot < 1 or slot > Codec.GEAR_SLOTS or items[slot] or item < 1 then return nil end
+		items[slot] = item
+	end
+	ilvl = tonumber(ilvl)
+	local display, hide, rest = s:match("^~(%d%d?%d?%d?%d?%d?%d?)~([HC]*)()", after)
+	local race, sex
+	if display then race, sex = s:match("^~(%d%d?)~([023])", rest) end
+	display, race, sex = tonumber(display), tonumber(race), tonumber(sex)
+	if not display or display < 1 then display = nil end
+	if not race or race < 1 then race, sex = nil, nil end
+	hide = hide or ""
+	return {
+		class = classFile(class), level = bounded(level, 0, 255), ilvl = ilvl > 0 and ilvl or nil, items = items,
+		display = display, hideHelm = hide:find("H", 1, true) and true or nil,
+		hideCloak = hide:find("C", 1, true) and true or nil, race = race, sex = sex ~= 0 and sex or nil,
+	}
+end
+
+---------------------------------------------------------------------------
+-- Расписание рейдов (Raids.lua): рейд G2 в конверте строки чата и сохранённый рейд GS.
+---------------------------------------------------------------------------
+Codec.RAID_LOCK_MAX = 999999999999 -- номер сохранения игры: до двенадцати цифр
+
+local function lockNum(v, max)
+	local n = type(v) == "string" and v:find("^%d+$") and #v <= 12 and tonumber(v) or nil
+	return n and n <= max and n or nil
+end
+
+-- Сохранение: { instance, id, progress, total } строкой "инстанс:номер:убито:всего" или "".
+function Codec.EncodeRaidLock(lock)
+	if type(lock) ~= "table" then return "" end
+	local id = tonumber(lock.id)
+	if not id or id < 1 or id > Codec.RAID_LOCK_MAX or id ~= floor(id) then return "" end
+	return ("%d:%.0f:%d:%d"):format(bounded(lock.instance, 0, 9999999), id, bounded(lock.progress, 0, 99),
+		bounded(lock.total, 0, 99))
+end
+
+function Codec.DecodeRaidLock(s)
+	local instance, id, progress, total = (type(s) == "string" and s or ""):match("^(%d+):(%d+):(%d+):(%d+)$")
+	id = lockNum(id, Codec.RAID_LOCK_MAX)
+	if not id or id < 1 then return nil end
+	return { instance = lockNum(instance, 9999999) or 0, id = id, progress = bounded(progress, 0, 99), total = bounded(total, 0, 99) }
+end
+
+-- r: { mode, id, guild, class, level, start, size, cap, roles = { t, h, d }, min, minIlvl, title, note,
+-- lock }. nil — нет номера, начала, гильдии или (у рейда) названия. Примечание укорачивается, чтобы
+-- всё уместилось в 255 байт.
+function Codec.EncodeRaid(r)
+	local guild = clean(r.guild)
+	local id = groupId(tostring(floor(tonumber(r.id) or 0)))
+	if not id or guild == "" or LongGuild(guild) then return nil end
+	if r.mode == "X" then return ("G2~X~%d~%s"):format(id, guild) end
+	if r.mode ~= "R" then return nil end
+	local start = groupId(tostring(floor(tonumber(r.start) or 0)))
+	local title = Codec.GroupText(r.title, Codec.GROUP_TITLE)
+	if not start or title == "" then return nil end
+	local head = ("G2~R~%d~%s~%s~%d~%d~%d~%d~%s~%d~%d~"):format(id, guild, classCode(r.class), bounded(r.level, 0, 255),
+		start, bounded(r.size, 1, Codec.GROUP_CAP), bounded(r.cap, 2, Codec.GROUP_CAP), encRoles(r.roles),
+		bounded(r.min, 0, 255), ilvlOf(r.minIlvl))
+	local lock = Codec.EncodeRaidLock(r.lock)
+	local tail = lock ~= "" and ("~" .. lock) or ""
+	local note = Codec.GroupText(r.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #tail))
+	return head .. title .. "~" .. note .. tail
+end
+
+-- Таблица как у EncodeRaid или nil. Испорченное сохранение отбрасывается, рейд остаётся; поля после
+-- сохранения не мешают: их добавят следующие версии.
+function Codec.DecodeRaid(s)
+	if type(s) ~= "string" or #s > 255 then return nil end
+	local mode, rawId, rest = s:match("^G2~([RX])~(%d+)~(.+)$")
+	local id = groupId(rawId)
+	if not id then return nil end
+	if mode == "X" then
+		local guild = rest:match("^([^~|]+)")
+		if not guild or LongGuild(guild) then return nil end
+		return { mode = "X", id = id, guild = guild }
+	end
+	local guild, class, level, rawStart, size, cap, t, h, d, min, imin, title, note, after = rest:match(
+		"^([^~|]+)~(%u?%u?)~(%d%d?%d?)~(%d+)~(%d%d?)~(%d%d?)~(%d%d?)%.(%d%d?)%.(%d%d?)~(%d%d?%d?)~(%d%d?%d?)~([^~]*)~([^~]*)()")
+	if not guild or LongGuild(guild) then return nil end
+	local start = groupId(rawStart)
+	title = Codec.GroupText(title, Codec.GROUP_TITLE)
+	if not start or title == "" then return nil end
+	local minIlvl = ilvlOf(imin)
+	return {
+		mode = "R", id = id, guild = guild, class = classFile(class), level = bounded(level, 0, 255), start = start,
+		size = bounded(size, 1, Codec.GROUP_CAP), cap = bounded(cap, 2, Codec.GROUP_CAP), roles = decRoles(t, h, d),
+		min = bounded(min, 0, 255), minIlvl = minIlvl > 0 and minIlvl or nil, title = title,
+		note = Codec.GroupText(note, Codec.GROUP_NOTE), lock = Codec.DecodeRaidLock(rest:match("^~([^~]*)", after)),
+	}
+end
+
+-- Рейд в конверте строки чата: M1~A~guild~<G2 целиком>, как Codec.WrapCraft. Реле, репортёры и чат
+-- 0.20.1 и старше пересылают его как строку и молча отбрасывают (третье поле не номер).
+function Codec.WrapRaid(msg)
+	local guild = type(msg) == "string" and #msg <= 255 and msg:match("^G2~[RX]~%d+~([^~|]+)")
+	if not guild then return nil end
+	return "M1~A~" .. guild .. "~" .. msg
+end
+
+-- Вложенное G2 и гильдия или nil: это не конверт рейда.
+function Codec.UnwrapRaid(s)
+	local guild, msg = (type(s) == "string" and s or ""):match("^M1~A~([^~|]+)~(G2~.+)$")
+	if not guild or #msg > 255 or msg:match("^G2~[RX]~%d+~([^~|]+)") ~= guild then return nil end
+	return msg, guild
+end
+
+-- Запись в рейд заранее: шёпотом автору рейда, поля — как у заявки в группу (GA).
+function Codec.EncodeRaidSignup(id, fp, guild, class, level, roles, note, ilvl)
+	return "GB" .. Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note, ilvl):sub(3)
+end
+
+function Codec.DecodeRaidSignup(s)
+	if type(s) ~= "string" or s:sub(1, 3) ~= "GB~" then return nil end
+	return Codec.DecodeGroupApply("GA" .. s:sub(3))
+end
+
+function Codec.EncodeRaidLeave(id)
+	return ("GC~%d"):format(id)
+end
+
+function Codec.DecodeRaidLeave(s)
+	return groupId(type(s) == "string" and s:match("^GC~(%d+)"))
+end
+
+-- Ответ автора рейда на запись: W — ждёт решения, A — принят ролью role ("t", "h" или "d"), D —
+-- отклонена (можно записаться снова), B — запись в этот рейд закрыта, F — мест нет.
+function Codec.EncodeRaidReply(id, answer, role)
+	local tail = answer == "A" and type(role) == "string" and role:find("^[thd]$") and ("~" .. role) or ""
+	return ("GD~%d~%s"):format(id, answer) .. tail
+end
+
+-- Номер рейда, ответ и роль (только у A, может не быть) или nil.
+function Codec.DecodeRaidReply(s)
+	local rawId, answer, rest = (type(s) == "string" and s or ""):match("^GD~(%d+)~([WADBF])(.*)$")
+	local id = groupId(rawId)
+	if not id then return nil end
+	local role = answer == "A" and rest:match("^~([thd])") or nil
+	return id, answer, role
 end
 
 ---------------------------------------------------------------------------

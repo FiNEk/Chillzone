@@ -9,6 +9,15 @@
 -- Штатные выпадающие списки и popup игры не используются (taint): подсказка названий — свой
 -- список, поля ввода — свои EditBox. Приглашение в группу вызывается только из щелчка.
 --
+-- Осмотр снаряжения (InspectPane) встаёт на место правой панели: щелчок по строке доски или заявки,
+-- значок в строке заявки, щелчок по своему уровню предметов; Shift+щелчок по строке — шёпот.
+-- Закрылся — панель прежняя.
+-- Так же встаёт расписание рейдов (RaidsPane): форма рейда и свой рейд — кнопкой «Запланировать
+-- рейд» или «Мой рейд» и щелчком по своему рейду на доске, подробности чужого рейда — щелчком по
+-- нему. Осмотр — поверх рейда.
+-- Правый щелчок по заявке (и по игроку своего рейда) открывает своё меню со всеми действиями над
+-- ней (Menu): не UIDropDownMenu, его общие глобалы дают taint.
+--
 -- Заявки к своей группе разложены по разделам (Views.GroupApplicants): новые, записанные,
 -- приглашённые. «Записать» занимает место без приглашения; «Позвать» и «Позвать всех» в заголовке
 -- записанных приглашают в группу игры; крестик отказывает или вычёркивает. «Кого ещё ищем» на
@@ -40,8 +49,9 @@ local listW, sideX = LIST_W, SIDE_X -- доска и правая панель �
 local function TextW() return listW - 6 - ACTION_W - INFO_W - 16 end
 
 local pane, list, listChild, empty, side, divider
-local idle, form, own, picker
+local idle, form, own, picker, inspect, raids
 local rows, filters, applicantRows, sectionRows, pickerRows = {}, {}, {}, {}, {}
+local onlyChips, kindsRight = {}, 0 -- фильтры «Моя роль» и «Подхожу»; где кончаются виды мест
 local filter -- вид мест или nil — все
 local editing -- "G" или "P", пока открыта форма
 local picking = false -- открыт список занятий игры: он показан вместо формы
@@ -213,11 +223,126 @@ local function Say(why, arg)
 	ns.Print("%s", Views.GroupWhy(why, arg))
 end
 
+-- Осмотр снаряжения игрока из строки: e — { name, guild, class, level }.
+local function Inspect(e)
+	ns.InspectPane.Open(e.name, { guild = e.guild, class = e.class, level = e.level })
+end
+
+local function Shift()
+	return IsShiftKeyDown ~= nil and IsShiftKeyDown() and true or false
+end
+
+-- Меню правого щелчка: имя в заголовке и пункты { text, fn, off } — off: пункт есть, но сейчас
+-- недоступен. Своё окошко, как меню человека в ChatPane: закрывается щелчком мимо, повторным правым
+-- щелчком по той же строке и вместе с ней.
+local MENU_W, MENU_ITEM = 200, 20
+local menu
+
+local function WatchMenu(m)
+	local outside = (IsMouseButtonDown("LeftButton") or IsMouseButtonDown("RightButton")) and not m:IsMouseOver()
+	if outside or not (m.owner and m.owner:IsVisible()) then m:Hide() end
+end
+
+local function MenuItem(m, i)
+	local b = m.items[i]
+	if b then return b end
+	b = CreateFrame("Button", nil, m)
+	b:SetHeight(MENU_ITEM)
+	b:SetPoint("TOPLEFT", m, "TOPLEFT", 6, -6 - i * MENU_ITEM)
+	b:SetPoint("RIGHT", m, "RIGHT", -6, 0)
+	b.text = FS(b, "GameFontHighlightSmall")
+	b.text:SetPoint("LEFT", 4, 0)
+	b.text:SetPoint("RIGHT", -4, 0)
+	if b.text.SetWordWrap then b.text:SetWordWrap(false) end
+	b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+	b.hl:SetAllPoints()
+	b.hl:SetColorTexture(1, 1, 1, 0.1)
+	b:SetScript("OnClick", function(self)
+		m:Hide()
+		if self.fn then ns.SafeCall("groups menu", self.fn) end
+	end)
+	m.items[i] = b
+	return b
+end
+
+local function BuildMenu()
+	local m = CreateFrame("Frame", nil, UIParent)
+	m:SetWidth(MENU_W)
+	m:SetFrameStrata("DIALOG")
+	m:SetClampedToScreen(true)
+	m:EnableMouse(true)
+	local edge = m:CreateTexture(nil, "BACKGROUND", nil, -1)
+	edge:SetPoint("TOPLEFT", -1, 1)
+	edge:SetPoint("BOTTOMRIGHT", 1, -1)
+	edge:SetColorTexture(0.5, 0.5, 0.5, 0.9)
+	local bg = m:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0.06, 0.06, 0.06, 0.96)
+	m.title = FS(m, "GameFontNormalSmall")
+	m.title:SetHeight(MENU_ITEM)
+	m.title:SetPoint("TOPLEFT", 10, -6)
+	m.title:SetPoint("RIGHT", -10, 0)
+	if m.title.SetWordWrap then m.title:SetWordWrap(false) end
+	m.items = {}
+	m:SetScript("OnUpdate", ns.Perf.Wrap("groups menu", WatchMenu))
+	m:Hide()
+	return m
+end
+
+local function Menu(owner, title, items)
+	menu = menu or BuildMenu()
+	local m = menu
+	if m:IsShown() and m.owner == owner then
+		m:Hide()
+		return
+	end
+	GameTooltip:Hide()
+	m.owner = owner
+	m.title:SetText(title)
+	for i, it in ipairs(items) do
+		local b = MenuItem(m, i)
+		b.fn = not it.off and it.fn or nil
+		b.text:SetText(it.text)
+		b.text:SetFontObject(it.off and "GameFontDisableSmall" or "GameFontHighlightSmall")
+		b:SetEnabled(not it.off)
+		b.hl:SetShown(not it.off)
+		b:Show()
+	end
+	for i = #items + 1, #m.items do m.items[i]:Hide() end
+	m:SetHeight(12 + (#items + 1) * MENU_ITEM)
+	-- У курсора, как меню игры.
+	local x, y = GetCursorPosition()
+	local scale = UIParent.GetEffectiveScale and UIParent:GetEffectiveScale() or 1
+	m:ClearAllPoints()
+	m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (x or 0) / scale, (y or 0) / scale)
+	m:Show()
+end
+
+function Pane.Menu()
+	return menu
+end
+
+-- Детали для панели рейдов (RaidsPane.lua): тот же вид, что у формы объявления.
+Pane.UI = {
+	FS = FS, Label = Label, Tip = Tip, TipText = TipText, TextTip = TextTip, Button = Button, Chip = Chip,
+	Mark = Mark, PlaceRow = PlaceRow, Input = Input, Stepper = Stepper, Whisper = Whisper, Inspect = Inspect,
+	Shift = Shift, Menu = Menu, RoleChips = RoleChips, MarkRoles = MarkRoles,
+}
+
+-- Кнопка рейда: свои рейды или новый. Видна автору рейда и тем, кто может планировать.
+local function RaidButton(b)
+	local mine = #ns.Raids.Mine() > 0
+	b:SetShown(mine or ns.Raids.CanPlan())
+	b:SetText(mine and L.RAIDS_MINE_BUTTON or L.RAIDS_PLAN)
+end
+
 ---------------------------------------------------------------------------
 -- Доска
 ---------------------------------------------------------------------------
 local function Act(it)
-	if it.action == "apply" then
+	if it.raid then
+		ns.RaidsPane.Act(it)
+	elseif it.action == "apply" then
 		local ok, why, arg = Groups.Apply(it.key, Groups.MyRoles(), "")
 		if not ok then Say(why, arg) end
 	elseif it.action == "withdraw" then
@@ -267,7 +392,16 @@ local function Row(i)
 	end
 	r:SetScript("OnClick", function(self)
 		local it = self.it
-		if it and not it.own then ns.SafeCall("groups: whisper", Whisper, it.e.name) end
+		if not it then return end
+		if it.raid and it.own then
+			ns.SafeCall("groups: my raid", ns.RaidsPane.Open, it.e.id)
+		elseif it.raid and not Shift() then
+			ns.SafeCall("groups: raid card", ns.RaidsPane.Preview, it.key)
+		elseif not Shift() then
+			ns.SafeCall("groups: inspect", Inspect, it.e)
+		elseif not it.own then
+			ns.SafeCall("groups: whisper", Whisper, it.e.name)
+		end
 	end)
 	Tip(r, nil)
 	rows[i] = r
@@ -276,7 +410,9 @@ end
 
 local function RenderList()
 	for key, chip in pairs(filters) do Mark(chip, (key == "all" and filter == nil) or key == filter) end
-	local items, total = Views.GroupRows(filter)
+	local only = Groups.Only()
+	for _, chip in ipairs(onlyChips) do Mark(chip, only[chip.only]) end
+	local items, total = Views.GroupRows(filter, only)
 	local y = 0
 	for i, it in ipairs(items) do
 		local r = Row(i)
@@ -307,6 +443,14 @@ local function RenderList()
 	empty:SetText(total > 0 and L.GROUPS_EMPTY_FILTER:format(total) or L.GROUPS_EMPTY)
 end
 
+-- Фильтры групп у правого края доски (полоса прокрутки — справа от неё, до черты панели), но не
+-- поверх видов мест.
+local function PlaceOnly()
+	local w = 0
+	for i, chip in ipairs(onlyChips) do w = w + chip.w + (i > 1 and 4 or 0) end
+	PlaceRow(pane, onlyChips, math.max(kindsRight + 6, 8 + listW + 20 - w), 8)
+end
+
 local function BuildList()
 	local chips = {}
 	local function Filter(key, kind, text)
@@ -320,7 +464,18 @@ local function BuildList()
 	end
 	Filter("all", nil, L.GROUPS_FILTER_ALL)
 	for _, kind in ipairs(Groups.KINDS) do Filter(kind, kind, L["GROUPS_KIND_" .. kind]) end
-	PlaceRow(pane, chips, 8, 8)
+	kindsRight = PlaceRow(pane, chips, 8, 8)
+	-- Фильтры групп — переключатели в том же ряду, у правого края доски.
+	for _, name in ipairs(Groups.FILTERS) do
+		local key = "GROUPS_FILTER_" .. name:upper()
+		local chip = Chip(pane, L[key], "only " .. name, function()
+			if list then list:SetVerticalScroll(0) end
+			Groups.SetOnly(name, not Groups.Only()[name])
+		end)
+		chip.only = name
+		TextTip(chip, L[key], L[key .. "_TIP"])
+		onlyChips[#onlyChips + 1] = chip
+	end
 
 	list = CreateFrame("ScrollFrame", nil, pane, "UIPanelScrollFrameTemplate")
 	list:SetPoint("TOPLEFT", 8, -34)
@@ -333,6 +488,8 @@ local function BuildList()
 	empty:SetPoint("TOPLEFT", 6, -8)
 	empty:SetWidth(LIST_W - 12)
 	empty:Hide()
+
+	PlaceOnly()
 
 	divider = pane:CreateTexture(nil, "ARTWORK")
 	divider:SetColorTexture(1, 1, 1, 0.08)
@@ -371,6 +528,7 @@ local function CloseForm()
 		form.name:ClearFocus()
 		form.note:ClearFocus()
 		form.min:ClearFocus()
+		form.ilvl:ClearFocus()
 	end
 end
 
@@ -387,6 +545,7 @@ local function OpenForm(mode)
 	form.name:SetText(edit and mine.title or "")
 	form.note:SetText(edit and mine.note or "")
 	form.min:SetText(edit and mine.min > 0 and tostring(mine.min) or "")
+	form.ilvl:SetText(edit and (mine.minIlvl or 0) > 0 and tostring(mine.minIlvl) or "")
 	form.announce:SetChecked(Groups.Announcing())
 	editing = mode
 	Pane.Render()
@@ -396,6 +555,24 @@ local function BuildIdle()
 	idle = CreateFrame("Frame", nil, side)
 	idle:SetAllPoints(side)
 	Label(idle, 0, 4, L.GROUPS_MY_ROLES, "GameFontNormal")
+	-- Мой уровень предметов: его увидят в заявках и в объявлении.
+	-- Щелчок — своё снаряжение на кукле.
+	idle.ilvl = CreateFrame("Button", nil, idle)
+	idle.ilvl:SetSize(140, 16)
+	idle.ilvl:SetPoint("TOPRIGHT", 0, -6)
+	idle.ilvl.text = FS(idle.ilvl, "GameFontHighlightSmall", "RIGHT")
+	idle.ilvl.text:SetAllPoints()
+	idle.ilvl:SetScript("OnClick", function()
+		ns.SafeCall("groups: my gear", function()
+			local _, class = UnitClass("player")
+			Inspect({ name = ns.Util.Display(ns.me), guild = ns.MyGuild(), class = class, level = UnitLevel("player") })
+		end)
+	end)
+	Tip(idle.ilvl, function(tt)
+		tt:AddLine(L.GROUPS_ILVL_TITLE, 1, 0.82, 0)
+		tt:AddLine(L.GROUPS_MY_ILVL_TIP, 1, 1, 1, true)
+		tt:AddLine(L.GROUPS_MY_GEAR, 0.5, 0.83, 0.76)
+	end)
 	idle.roles = RoleChips(idle)
 	PlaceRow(idle, idle.roles, 0, 26, 6)
 	local group = Button(idle, L.GROUPS_NEW_GROUP, SIDE_W, "new group", function() OpenForm("G") end)
@@ -404,7 +581,11 @@ local function BuildIdle()
 	player:SetPoint("TOPLEFT", 0, -90)
 	local about = Label(idle, 0, 126, L.GROUPS_IDLE_HINT, "GameFontDisableSmall")
 	about:SetWidth(SIDE_W)
-	idle.group, idle.player = group, player
+	-- Расписание рейдов — внизу панели: оно на дни вперёд.
+	local raid = Button(idle, L.RAIDS_PLAN, SIDE_W, "raid", function() ns.RaidsPane.Open() end)
+	raid:SetPoint("BOTTOMLEFT", 0, 2)
+	TextTip(raid, L.RAIDS_PLAN, L.RAIDS_PLAN_TIP)
+	idle.group, idle.player, idle.raid = group, player, raid
 end
 
 ---------------------------------------------------------------------------
@@ -516,7 +697,7 @@ local function Submit()
 	local ok, why, arg = Groups.Raise({
 		mode = draft.mode, kind = draft.kind, title = form.name:GetText(), note = form.note:GetText(),
 		roles = draft.mode == "P" and Groups.MyRoles() or draft.roles,
-		cap = draft.cap, min = tonumber(form.min:GetText()) or 0,
+		cap = draft.cap, min = tonumber(form.min:GetText()) or 0, minIlvl = tonumber(form.ilvl:GetText()) or 0,
 		announce = announce and not draft.edit,
 	})
 	if not ok then
@@ -577,6 +758,12 @@ local function BuildForm()
 	form.min:SetPoint("TOPLEFT", 196, -155)
 	if form.min.SetNumeric then form.min:SetNumeric(true) end
 	if form.min.SetMaxLetters then form.min:SetMaxLetters(2) end
+	form.ilvlLabel = Label(form, 262, 142, L.GROUPS_FIELD_ILVL, "GameFontDisableSmall")
+	form.ilvl = Input(form, 50, 3)
+	form.ilvl:SetPoint("TOPLEFT", 262, -155)
+	if form.ilvl.SetNumeric then form.ilvl:SetNumeric(true) end
+	if form.ilvl.SetMaxLetters then form.ilvl:SetMaxLetters(3) end
+	TextTip(form.ilvl, L.GROUPS_FIELD_ILVL, L.GROUPS_FIELD_ILVL_TIP)
 
 	-- Только у «ищу группу»: свои роли.
 	form.rolesLabel = Label(form, 0, 98, L.GROUPS_MY_ROLES, "GameFontDisableSmall")
@@ -619,6 +806,8 @@ local function RenderForm()
 	form.capLabel:SetShown(group)
 	form.minLabel:SetShown(group)
 	form.min:SetShown(group)
+	form.ilvlLabel:SetShown(group)
+	form.ilvl:SetShown(group)
 	for _, s in ipairs(form.steppers) do
 		s:SetShown(group)
 		s.Render()
@@ -639,6 +828,27 @@ end
 ---------------------------------------------------------------------------
 -- Справа: моё объявление и заявки к нему
 ---------------------------------------------------------------------------
+-- Все действия над заявкой r в меню правого щелчка: те же, что кнопки строки, и осмотр с шёпотом.
+local function ApplicantMenu(r)
+	local key, state, items = r.key, r.state, {}
+	local function Add(text, fn) items[#items + 1] = { text = text, fn = fn } end
+	if state == "new" then
+		Add(L.GROUPS_SIGN, function() Groups.Sign(key) end)
+		Add(L.GROUPS_MENU_SIGN_CALL, function() Groups.Invite(key) end)
+		Add(L.GROUPS_REFUSE, function() Groups.Decline(key) end)
+	elseif state == "signed" then
+		Add(L.GROUPS_CALL, function() Groups.Invite(key) end)
+		Add(L.GROUPS_DROP, function() Groups.Decline(key) end)
+	elseif state == "invited" then
+		Add(L.GROUPS_MENU_CALL_AGAIN, function() Groups.Invite(key) end)
+		Add(L.GROUPS_DROP, function() Groups.Decline(key) end)
+	end
+	local a, who = r.a, r.who
+	Add(L.MENU_INSPECT, function() Inspect(a) end)
+	Add(L.MENU_WHISPER, function() Whisper(who) end)
+	Menu(r, Views.Name(a.name, a.class), items)
+end
+
 local function ApplicantRow(i)
 	local r = applicantRows[i]
 	if r then return r end
@@ -673,17 +883,37 @@ local function ApplicantRow(i)
 	r.mark = FS(r, "GameFontDisableSmall", "RIGHT")
 	r.mark:SetPoint("RIGHT", -6, 0)
 	r.mark:SetText(L.GROUPS_INVITED_MARK)
+	-- Осмотр — значок левее кнопок: он есть в каждой строке.
+	r.inspect = CreateFrame("Button", nil, r)
+	r.inspect:SetSize(20, 20)
+	r.inspect:SetPoint("RIGHT", -96, 0)
+	local glass = r.inspect:CreateTexture(nil, "ARTWORK")
+	glass:SetAllPoints()
+	glass:SetTexture("Interface\\Icons\\INV_Misc_Spyglass_03")
+	glass:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	local glassHl = r.inspect:CreateTexture(nil, "HIGHLIGHT")
+	glassHl:SetAllPoints()
+	glassHl:SetColorTexture(1, 1, 1, 0.2)
+	r.inspect:SetScript("OnClick", function() if r.a then ns.SafeCall("groups: inspect", Inspect, r.a) end end)
+	TextTip(r.inspect, L.GROUPS_INSPECT, L.GROUPS_INSPECT_TIP)
 	r.name = FS(r, "GameFontHighlight")
 	r.name:SetPoint("TOPLEFT", 5, -4)
-	r.name:SetWidth(SIDE_W - 26 - 100)
+	r.name:SetWidth(SIDE_W - 26 - 124)
 	r.sub = FS(r, "GameFontHighlightSmall")
 	r.sub:SetPoint("BOTTOMLEFT", 5, 5)
-	r.sub:SetWidth(SIDE_W - 26 - 100)
+	r.sub:SetWidth(SIDE_W - 26 - 124)
 	for _, fs in ipairs({ r.name, r.sub }) do
 		if fs.SetWordWrap then fs:SetWordWrap(false) end
 	end
-	r:SetScript("OnClick", function(self)
-		if self.who then ns.SafeCall("groups: whisper", Whisper, self.who) end
+	r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	r:SetScript("OnClick", function(self, button)
+		if button == "RightButton" then
+			if self.a then ns.SafeCall("groups: applicant menu", ApplicantMenu, self) end
+		elseif self.a and not Shift() then
+			ns.SafeCall("groups: inspect", Inspect, self.a)
+		elseif self.who then
+			ns.SafeCall("groups: whisper", Whisper, self.who)
+		end
 	end)
 	Tip(r, nil)
 	applicantRows[i] = r
@@ -711,6 +941,11 @@ local function BuildOwn()
 	own = CreateFrame("Frame", nil, side)
 	own:SetAllPoints(side)
 	own.title = Label(own, 0, 4, nil, "GameFontNormal")
+	own.title:SetWidth(SIDE_W - 154)
+	own.raid = Button(own, L.RAIDS_PLAN, 150, "raid", function() ns.RaidsPane.Open() end)
+	own.raid:SetHeight(20)
+	own.raid:SetPoint("TOPRIGHT", 0, 0)
+	TextTip(own.raid, L.RAIDS_PLAN, L.RAIDS_PLAN_TIP)
 	-- Название — одной строкой, примечание — не больше двух: ниже стоят роли и заявки.
 	own.name = Label(own, 0, 26, nil, "GameFontHighlight")
 	own.name:SetWidth(SIDE_W)
@@ -769,7 +1004,7 @@ local function BuildOwn()
 end
 
 local function RenderApplicant(r, it)
-	r.key, r.who, r.tip, r.state = it.key, it.who, it.tip, it.state
+	r.key, r.who, r.a, r.tip, r.state = it.key, it.who, it.a, it.tip, it.state
 	r.name:SetText(it.name)
 	r.sub:SetText(it.sub)
 	r.fresh:SetShown(it.state == "new")
@@ -847,6 +1082,21 @@ end
 -- Вкладка
 ---------------------------------------------------------------------------
 local function RenderSide()
+	-- Осмотр закрывает собой панель, а форма, список занятий и черновик под ним остаются.
+	if ns.InspectPane.Target() then
+		for _, f in ipairs({ idle, form, picker, own, raids }) do f:Hide() end
+		inspect:Show()
+		ns.InspectPane.Render()
+		return
+	end
+	inspect:Hide()
+	if ns.RaidsPane.Shown() then
+		for _, f in ipairs({ idle, form, picker, own }) do f:Hide() end
+		raids:Show()
+		ns.RaidsPane.Render()
+		return
+	end
+	raids:Hide()
 	local mine = Groups.Mine()
 	local state = editing and "form" or (mine and "own" or "idle")
 	if state ~= "form" and picking then ClosePicker() end
@@ -856,12 +1106,17 @@ local function RenderSide()
 	picker:SetShown(state == "form" and picking)
 	own:SetShown(state == "own")
 	if state == "idle" then
+		RaidButton(idle.raid)
 		MarkRoles(idle.roles)
+		local ilvl = Groups.MyIlvl()
+		idle.ilvl.text:SetText(L.GROUPS_MY_ILVL:format(ilvl))
+		idle.ilvl:SetShown(ilvl > 0)
 	elseif state == "form" and picking then
 		RenderPicker()
 	elseif state == "form" then
 		RenderForm()
 	else
+		RaidButton(own.raid)
 		RenderOwn(mine)
 	end
 end
@@ -877,10 +1132,12 @@ function Pane.Build(parent)
 	BuildForm()
 	BuildOwn()
 	BuildPicker()
-	Pane.frames.pane, Pane.frames.rows, Pane.frames.filters = pane, rows, filters
+	inspect = ns.InspectPane.Build(side, SIDE_W, function() Pane.Render() end)
+	raids = ns.RaidsPane.Build(side, SIDE_W, function() Pane.Render() end)
+	Pane.frames.pane, Pane.frames.rows, Pane.frames.filters, Pane.frames.only = pane, rows, filters, onlyChips
 	Pane.frames.idle, Pane.frames.form, Pane.frames.own, Pane.frames.picker = idle, form, own, picker
 	Pane.frames.applicants, Pane.frames.sections, Pane.frames.pickerRows = applicantRows, sectionRows, pickerRows
-	Pane.frames.list, Pane.frames.side = list, side
+	Pane.frames.list, Pane.frames.side, Pane.frames.inspect, Pane.frames.raids = list, side, inspect, raids
 	pane:Hide()
 	return pane
 end
@@ -891,6 +1148,7 @@ function Pane.Layout(width, height)
 	if not pane then return end
 	local extra = math.max(0, math.floor(width - BASE_W))
 	listW, sideX = LIST_W + extra, SIDE_X + extra
+	PlaceOnly()
 	list:SetWidth(listW)
 	listChild:SetWidth(listW)
 	empty:SetWidth(listW - 12)
@@ -925,6 +1183,8 @@ end
 function Pane.Hide()
 	if not pane or not pane:IsShown() then return end
 	CloseForm()
+	ns.InspectPane.Close(true)
+	ns.RaidsPane.Close(true)
 	pane:Hide()
 end
 

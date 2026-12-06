@@ -40,6 +40,8 @@ Relay.lua
 Online.lua
 Pull.lua
 Groups.lua
+Inspect.lua
+Raids.lua
 Crafters.lua
 Wishes.lua
 Channel.lua
@@ -59,7 +61,9 @@ CommandBox.lua
 ChatPane.lua
 RecruitPane.lua
 CensusPane.lua
+InspectPane.lua
 GroupsPane.lua
+RaidsPane.lua
 CraftersPane.lua
 WishesPane.lua
 Debug.lua

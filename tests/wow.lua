@@ -33,7 +33,8 @@ Wow.RECIPES = {
 Wow.ITEM_NAMES = {
 	[2862] = "Грубое точило", [2852] = "Медная кольчуга", [2854] = "Медные поножи", [2835] = "Грубый камень",
 	[2840] = "Медный слиток", [2320] = "Грубая нить", [4357] = "Грубый порох", [10940] = "Странная пыль",
-	[12640] = "Шлем львиного сердца", [12359] = "Ториевый слиток",
+	[12640] = "Шлем львиного сердца", [12359] = "Ториевый слиток", [3104] = "Бронзовый топор",
+	[4320] = "Простой плащ",
 }
 -- Тип привязки предмета (14-е значение GetItemInfo): 1 — персональный при поднятии, 2 — при
 -- надевании; остальные — 0.
@@ -570,7 +571,8 @@ local function NewFrame(c, name)
 	function methods.GetTexture(self) return rawget(self, "texture") end
 	function methods.GetText(self) return self.text end
 	function methods.GetStringHeight(self) return 14 * (1 + select(2, self.text:gsub("\n", ""))) end
-	function methods.Click(self) if self.scripts.OnClick then self.scripts.OnClick(self) end end
+	-- Щелчок кнопкой button (по умолчанию левой).
+	function methods.Click(self, button) if self.scripts.OnClick then self.scripts.OnClick(self, button or "LeftButton") end end
 	function methods.Insert(self, t) self.text = self.text .. (t or "") end
 	function methods.SetFocus(self)
 		local previous = c.focus
@@ -585,9 +587,12 @@ local function NewFrame(c, name)
 		if self.scripts.OnEditFocusLost then self.scripts.OnEditFocusLost(self) end
 	end
 	function methods.HasFocus(self) return c.focus == self end
+	function methods.SetCursorPosition(self, n) self.cursor = n end
 	function methods.SetChecked(self, on) self.checked = on and true or false end
 	function methods.GetChecked(self) return self.checked end
 	function methods.SetEnabled(self, on) self.enabled = on and true or false end
+	function methods.SetAlpha(self, alpha) self.alpha = alpha end
+	function methods.GetAlpha(self) return rawget(self, "alpha") or 1 end
 	function methods.AddMessage(self, t, r, g, b)
 		self.lines[#self.lines + 1] = t
 		self.color = { r, g, b }
@@ -595,6 +600,74 @@ local function NewFrame(c, name)
 	function methods.Clear(self) self.lines = {} end
 	function methods.AtBottom() return true end
 	return setmetatable(f, { __index = function(_, k) return methods[k] or NOOP end })
+end
+
+-- Сцена модели (InspectPane): актёр запоминает облик, надетое (worn = { [предмет] = рука или true })
+-- и поворот, сцена — камеру. c.modelStuck — модель не загружается, c.badDisplay = { [облик] = true } —
+-- игра облик не принимает, c.tryLater = { [предмет] = сколько раз игра его ещё «не прочла» }.
+local function ModelScene(c, scene)
+	scene.camera = {}
+	function scene.SetSize(self, w, h) self.width, self.height = w, h end
+	function scene.GetWidth(self) return rawget(self, "width") end
+	function scene.GetHeight(self) return rawget(self, "height") end
+	function scene.SetCameraPosition(self, x, y, z) self.camera.x, self.camera.y, self.camera.z = x, y, z end
+	function scene.SetCameraFieldOfView(self, fov) self.camera.fov = fov end
+	function scene.CreateActor()
+		local actor = { worn = {}, undressed = 0, alpha = 1 }
+		function actor.SetModelByCreatureDisplayID(a, id, own)
+			a.display, a.unit, a.own, a.worn, a.late = id, nil, own, {}, nil
+			return not (c.badDisplay and c.badDisplay[id])
+		end
+		-- autoDress — в надетом: на модели своё (worn.own), как в игре. Загруженный без него свой персонаж
+		-- на Forever остаётся голым: TryOn отвечает успехом, но ничего не надевает (проверено в игре). race —
+		-- чужая раса на своём персонаже (c.badRace = { [раса] = true } — игра её не принимает).
+		function actor.SetModelByUnit(a, unit, _, autoDress, _, _, _, race)
+			a.unit, a.display, a.dressed, a.race, a.late = unit, nil, autoDress, race, nil
+			a.worn = autoDress and { own = true } or {}
+			return not (race and c.badRace and c.badRace[race])
+		end
+		function actor.ClearModel(a) a.display, a.unit, a.worn, a.race = nil, nil, {}, nil end
+		-- c.lateDress — игра догружает свой персонаж после первого раздевания и снова одевает в своё.
+		function actor.IsLoaded(a)
+			if c.lateDress and a.unit and a.dressed and a.undressed > 0 and not a.late then
+				a.late = true
+				a.worn = { own = true }
+			end
+			return not c.modelStuck
+		end
+		function actor.Undress(a)
+			a.worn = {}
+			a.undressed = a.undressed + 1
+		end
+		-- c.tryLater = { [номер] = сколько раз «данные грузятся» }, c.tryRefuse = { [номер] = ответ }.
+		-- Свой персонаж надевает только предметы, данные которых клиент получил от сервера (c.items и
+		-- Wow.ITEM_NAMES): о других TryOn отвечает успехом, но ничего не надевает (проверено в игре).
+		function actor.TryOn(a, link, hand)
+			local id = tonumber(tostring(link):match("^item:(%d+)$"))
+			local later = c.tryLater and c.tryLater[id]
+			if later and later > 0 then
+				c.tryLater[id] = later - 1
+				return 3
+			end
+			if c.tryRefuse and c.tryRefuse[id] then return c.tryRefuse[id] end
+			if a.unit and (not a.dressed or not (c.items[id] and Wow.ITEM_NAMES[id])) then return 0 end
+			a.worn[id] = hand or true
+			return 0
+		end
+		function actor.SetAlpha(a, alpha) a.alpha = alpha end
+		-- c.modelBox — рамка модели { x1, y1, z1, x2, y2, z2 } (пока грузится, её можно менять);
+		-- c.boxVectors — игра отдаёт её двумя векторами.
+		function actor.GetActiveBoundingBox()
+			local b = c.modelBox or { -0.3, -0.5, 0, 0.3, 0.5, 2 }
+			if c.boxVectors then return { x = b[1], y = b[2], z = b[3] }, { x = b[4], y = b[5], z = b[6] } end
+			return b[1], b[2], b[3], b[4], b[5], b[6]
+		end
+		function actor.GetScale() return 1 end
+		function actor.SetYaw(a, yaw) a.yaw = yaw end
+		function actor.Show(a) a.shown = true end
+		return actor
+	end
+	return scene
 end
 
 -- Линии навыков профессий. В списке C_SkillInfo они стоят в разделе «Профессии» и дважды: под
@@ -647,7 +720,10 @@ local function Env(c)
 	env.debugprofilestop = function() return os.clock() * 1000 end
 	env.GetTime = function() return w.now end
 	env.GetServerTime = function() return SERVER0 + math.floor(w.now) + (c.clockSkew or 0) end
-	env.time = env.GetServerTime
+	env.time = function(t)
+		if type(t) == "table" then return os.time(t) end
+		return env.GetServerTime()
+	end
 	env.date = os.date
 	-- Настройки игры клиента: c.cvars = { showTimestamps = "%H:%M " } и т. п.
 	env.GetCVar = function(name) return c.cvars and c.cvars[name] end
@@ -667,8 +743,9 @@ local function Env(c)
 			return h
 		end,
 	}
-	env.CreateFrame = function(_, name, _, template)
+	env.CreateFrame = function(kind, name, _, template)
 		local frame = NewFrame(c, name)
+		if kind == "ModelScene" and not c.noModelScene then return ModelScene(c, frame) end
 		if template == "ChatConfigCheckboxWithSwatchTemplate" then
 			frame.CheckButton = NewFrame(c)
 			frame.CheckButton.Text = NewFrame(c)
@@ -708,6 +785,37 @@ local function Env(c)
 		return CLASS_LOCAL[c.class], c.class
 	end
 	env.UnitLevel = function() return c.level end
+	-- Облик тела: c.display (по умолчанию 49, человек); c.hideHelm и c.hideCloak — скрытые шлем и плащ.
+	env.C_PlayerInfo = { GetNativeDisplayID = function() return c.display or 49 end }
+	env.ShowingHelm = function() return not c.hideHelm end
+	env.ShowingCloak = function() return not c.hideCloak end
+	-- Раса и пол: c.race (по умолчанию 1, человек) и c.sex (по умолчанию 2, мужской).
+	env.UnitRace = function() return "Раса " .. (c.race or 1), "Race" .. (c.race or 1), c.race or 1 end
+	env.UnitSex = function() return c.sex or 2 end
+	-- Средний уровень предметов: по лучшим с сумками, надетых и для PvP; тест задаёт c.ilvl.
+	env.GetAverageItemLevel = function() return c.ilvl or 0, c.ilvl or 0, c.ilvl or 0 end
+	-- Надетое: тест задаёт c.gear = { [ячейка] = номер предмета }. Регион игры: 3 — EU.
+	env.GetInventoryItemID = function(unit, slot) return unit == "player" and c.gear and c.gear[slot] or nil end
+	env.GetCurrentRegion = function() return c.region or 3 end
+	-- Сохранения в рейдах: c.saves = { { name, id, instance, progress, total, locked, reset } } (reset —
+	-- секунд до сброса, по умолчанию неделя); ответ игры на
+	-- RequestRaidInfo — событие UPDATE_INSTANCE_INFO. c.instance = { name, id } — подземелье, где игрок.
+	env.GetNumSavedInstances = function() return c.saves and #c.saves or 0 end
+	env.GetSavedInstanceInfo = function(i)
+		local s = c.saves and c.saves[i]
+		if not s then return nil end
+		return s.name, s.id, s.reset or 7 * 86400, 9, s.locked ~= false, false, 0, true, 40, "40 игроков", s.total or 10,
+			s.progress or 0, false, s.instance or 409
+	end
+	env.RequestRaidInfo = function()
+		c.raidInfoAsks = (c.raidInfoAsks or 0) + 1
+		w:Schedule(w.now + 0.2, function() c:Fire("UPDATE_INSTANCE_INFO") end, c)
+	end
+	env.GetInstanceInfo = function()
+		local i = c.instance
+		if not i then return c.zone or "", "none", 0, "", 0, 0, false, 0 end
+		return i.name, "raid", 9, "40 игроков", 40, 0, false, i.id or 409
+	end
 	env.issecretvalue = function() return false end
 	-- Ключ сообщения игры по его типу; тест задаёт свой c.gameMessages.
 	env.GetGameMessageInfo = function(kind) return c.gameMessages and c.gameMessages[kind] end
@@ -1114,9 +1222,10 @@ local function Env(c)
 		GetItemInfo = ItemInfo,
 		GetItemNameByID = function(id) return c.items[id] and Wow.ITEM_NAMES[id] or nil end,
 		GetItemIconByID = function(id) return Wow.ITEM_NAMES[id] and 130000 + id or nil end,
+		-- c.itemDelay — через столько клиент получает данные предмета (по умолчанию 0,1 с).
 		RequestLoadItemDataByID = function(id)
 			c.itemLoads = c.itemLoads + 1
-			w:Schedule(w.now + 0.1, function()
+			w:Schedule(w.now + (c.itemDelay or 0.1), function()
 				c.items[id] = true
 				c:Fire("GET_ITEM_INFO_RECEIVED", id, Wow.ITEM_NAMES[id] ~= nil)
 			end, c)
@@ -1144,9 +1253,10 @@ function World:Client(opts)
 	local c = setmetatable({
 		world = self, first = opts.first, surname = opts.surname, realm = opts.realm or "CAMWOWUS2Realm7PvE",
 		faction = opts.faction or "Alliance", guild = opts.guild, rank = opts.rank or 3, class = opts.class or "MAGE",
-		level = opts.level or 60, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
+		level = opts.level or 60, ilvl = opts.ilvl, gear = opts.gear, display = opts.display, hideHelm = opts.hideHelm, hideCloak = opts.hideCloak, race = opts.race, sex = opts.sex, zone = opts.zone or "Штормград", online = true, clockSkew = opts.clockSkew,
 		chatFilterAPI = opts.chatFilterAPI, noTradeSkill = opts.noTradeSkill, interface = opts.interface,
 		skills = opts.skills, spells = opts.spells, noSpells = opts.noSpells, hideRealm = opts.hideRealm,
+		noModelScene = opts.noModelScene,
 		handlers = {}, filters = {}, printed = {}, joined = {}, joinedById = {},
 		named = {}, hooks = {}, bindings = {},
 	}, Client)
@@ -1155,7 +1265,7 @@ function World:Client(opts)
 	c.ns = {}
 	for _, f in ipairs(T.tocFiles()) do
 		if (not f:find("^libs/") or f == "libs/Ed25519.lua")
-			and not (opts.legacy and (f == "Issuers.lua" or f == "IssuerRevocations.lua" or f == "UnionAuthority.lua" or f == "TrustCatalog.lua" or f == "Online.lua" or f == "Pull.lua" or f == "Channel.lua" or f == "Groups.lua" or f == "Crafters.lua" or f == "Wishes.lua")) then
+			and not (opts.legacy and (f == "Issuers.lua" or f == "IssuerRevocations.lua" or f == "UnionAuthority.lua" or f == "TrustCatalog.lua" or f == "Online.lua" or f == "Pull.lua" or f == "Channel.lua" or f == "Groups.lua" or f == "Raids.lua" or f == "Crafters.lua" or f == "Wishes.lua")) then
 			if opts.legacy and (f == "Config.lua" or f == "Util.lua" or f == "Security.lua" or f == "Relay.lua" or f == "Census.lua") then
 				local chunk = assert(loadfile(T.ROOT .. "/tests/legacy/0.9/" .. f))
 				setfenv(chunk, c.env)("Chillzone", c.ns)
@@ -1300,8 +1410,9 @@ end
 function World:Reload(old)
 	old:Logout(true)
 	local c = self:Client({ first = old.first, surname = old.surname, realm = old.realm, faction = old.faction,
-		guild = old.guild, rank = old.rank, class = old.class, level = old.level, db = old.ns.db, reload = true,
-		hideRealm = old.hideRealm })
+		guild = old.guild, rank = old.rank, class = old.class, level = old.level, ilvl = old.ilvl, gear = old.gear, display = old.display, hideHelm = old.hideHelm, hideCloak = old.hideCloak, race = old.race, sex = old.sex,
+		db = old.ns.db, reload = true,
+		hideRealm = old.hideRealm, noModelScene = old.noModelScene })
 	c.joined, c.joinedById, c.nextChan = old.joined, old.joinedById, old.nextChan
 	c.channelDeaf, c.channelRefused = old.channelDeaf, old.channelRefused
 	c.channelDisabled, c.channelNotAllowed = old.channelDisabled, old.channelNotAllowed -- /reload не помогает
