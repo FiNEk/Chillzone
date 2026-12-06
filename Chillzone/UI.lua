@@ -326,11 +326,18 @@ local function BuildPicker()
 	SetTip(b, function(tt)
 		tt:AddLine(L.WINDOW_TITLE, 1, 0.82, 0)
 		tt:AddLine(picker.selectedText, 1, 1, 1, true)
+	end)
+	-- Как выбрать вкладки и добавить новую — за значком «?» справа от кнопки. Он виден и при
+	-- выключенных копиях: у выключенной кнопки игра подсказку не показывает.
+	local help = UI.Help(b)
+	help:SetPoint("LEFT", b, "RIGHT", 6, 0)
+	help.tip = function(tt)
+		tt:AddLine(L.WINDOW_TITLE, 1, 0.82, 0)
 		tt:AddLine(L.WINDOW_TIP, 1, 1, 1, true)
 		if type(rawget(_G, "Chattynator")) == "table" then
 			tt:AddLine(L.WINDOW_CHATTYNATOR_TIP, 1, 1, 1, true)
 		end
-	end)
+	end
 	local list = CreateFrame("Frame", nil, settings)
 	list:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -2)
 	list:SetWidth(260)

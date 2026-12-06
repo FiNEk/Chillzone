@@ -559,7 +559,7 @@ local function BuildIdle()
 	-- Щелчок — своё снаряжение на кукле.
 	idle.ilvl = CreateFrame("Button", nil, idle)
 	idle.ilvl:SetSize(140, 16)
-	idle.ilvl:SetPoint("TOPRIGHT", 0, -6)
+	idle.ilvl:SetPoint("TOPRIGHT", -20, -6)
 	idle.ilvl.text = FS(idle.ilvl, "GameFontHighlightSmall", "RIGHT")
 	idle.ilvl.text:SetAllPoints()
 	idle.ilvl:SetScript("OnClick", function()
@@ -568,11 +568,17 @@ local function BuildIdle()
 			Inspect({ name = ns.Util.Display(ns.me), guild = ns.MyGuild(), class = class, level = UnitLevel("player") })
 		end)
 	end)
-	Tip(idle.ilvl, function(tt)
+	local function IlvlTip(tt)
 		tt:AddLine(L.GROUPS_ILVL_TITLE, 1, 0.82, 0)
 		tt:AddLine(L.GROUPS_MY_ILVL_TIP, 1, 1, 1, true)
 		tt:AddLine(L.GROUPS_MY_GEAR, 0.5, 0.83, 0.76)
-	end)
+	end
+	Tip(idle.ilvl, IlvlTip)
+	-- Что число в заявках и что щелчок открывает снаряжение, по надписи не догадаться: значок «?»
+	-- справа, с той же подсказкой; прячется вместе с надписью.
+	idle.ilvl.help = ns.UI.Help(idle.ilvl)
+	idle.ilvl.help:SetPoint("LEFT", idle.ilvl, "RIGHT", 4, 0)
+	idle.ilvl.help.tip = IlvlTip
 	idle.roles = RoleChips(idle)
 	PlaceRow(idle, idle.roles, 0, 26, 6)
 	local group = Button(idle, L.GROUPS_NEW_GROUP, SIDE_W, "new group", function() OpenForm("G") end)
