@@ -100,6 +100,33 @@ local function SetTip(owner, tip)
 	owner.tip = tip
 end
 
+-- Значок «?» (media/help.tga: золотой знак в круге) у надписи, за которой важное пояснение: на неё
+-- саму навести мышь не догадаются. Подсказка — при наведении на значок. Ставит значок владелец (SetPoint),
+-- подсказку меняет полем tip: UI.HelpTip(заголовок, текст) или nil.
+local HELP_ICON = "Interface\\AddOns\\" .. ADDON .. "\\media\\help"
+local HELP_SIZE = 16
+
+function UI.HelpTip(title, text)
+	return function(tt)
+		if title and title ~= "" then tt:AddLine(title, 1, 0.82, 0) end
+		if text then tt:AddLine(text, 1, 1, 1, true) end
+	end
+end
+
+function UI.Help(parent, title, text)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(HELP_SIZE, HELP_SIZE)
+	local icon = b:CreateTexture(nil, "ARTWORK")
+	icon:SetAllPoints()
+	icon:SetTexture(HELP_ICON)
+	local hl = b:CreateTexture(nil, "HIGHLIGHT")
+	hl:SetAllPoints()
+	hl:SetTexture(HELP_ICON)
+	hl:SetBlendMode("ADD")
+	SetTip(b, text and UI.HelpTip(title, text) or nil)
+	return b
+end
+
 local function Exists(path)
 	local f = rawget(_G, "GetFileIDFromPath")
 	if type(f) ~= "function" then return true end

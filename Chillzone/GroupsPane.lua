@@ -326,7 +326,7 @@ end
 Pane.UI = {
 	FS = FS, Label = Label, Tip = Tip, TipText = TipText, TextTip = TextTip, Button = Button, Chip = Chip,
 	Mark = Mark, PlaceRow = PlaceRow, Input = Input, Stepper = Stepper, Whisper = Whisper, Inspect = Inspect,
-	Shift = Shift, Menu = Menu, RoleChips = RoleChips, MarkRoles = MarkRoles,
+	Shift = Shift, Menu = Menu, RoleChips = RoleChips, MarkRoles = MarkRoles, TextWidth = TextWidth,
 }
 
 -- Кнопка рейда: свои рейды или новый. Видна автору рейда и тем, кто может планировать.

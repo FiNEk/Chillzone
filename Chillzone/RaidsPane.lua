@@ -262,10 +262,13 @@ local function BuildForm()
 	form:SetAllPoints(frame)
 	form.title = UI.Label(form, 0, 4, nil, "GameFontNormal")
 
-	UI.Label(form, 0, 26, L.RAIDS_FIELD_TITLE, "GameFontDisableSmall")
+	local titleLabel = UI.Label(form, 0, 26, L.RAIDS_FIELD_TITLE, "GameFontDisableSmall")
 	form.name = UI.Input(form, sideW, Codec.GROUP_TITLE)
 	form.name:SetPoint("TOPLEFT", 0, -40)
 	UI.TextTip(form.name, L.RAIDS_FIELD_TITLE, L.RAIDS_FIELD_TITLE_TIP)
+	-- Название сверяют с сохранениями игроков: об этом — значок «?» у подписи поля.
+	form.titleHelp = ns.UI.Help(form, L.RAIDS_FIELD_TITLE, L.RAIDS_FIELD_TITLE_TIP)
+	form.titleHelp:SetPoint("LEFT", titleLabel, "LEFT", math.ceil(UI.TextWidth(titleLabel, L.RAIDS_FIELD_TITLE)) + 4, 0)
 
 	-- Календарь: месяц и стрелки, дни недели с понедельника, шесть недель клеток.
 	form.prev = MonthButton("Prev", -1)
@@ -605,6 +608,8 @@ local function HeaderRow(i)
 	h.call:SetPoint("BOTTOMRIGHT", 0, 2)
 	UI.Tip(h, nil)
 	UI.Tip(h.call, nil)
+	-- Пояснение раздела — за значком «?» сразу после названия (у надписи ширина постоянная).
+	h.help = ns.UI.Help(h)
 	headerRows[i] = h
 	return h
 end
@@ -737,6 +742,13 @@ local function RenderView(raid)
 			h.it = it
 			h.text:SetText(it.header)
 			h.tip = it.tip and UI.TipText(it.header, it.tip) or nil
+			h.help.tip = h.tip
+			h.help:SetShown(it.tip ~= nil)
+			if it.tip then
+				local textW = math.min(UI.TextWidth(h.text, it.header), sideW - 26 - 126)
+				h.help:ClearAllPoints()
+				h.help:SetPoint("LEFT", h.text, "LEFT", math.ceil(textW) + 6, 0)
+			end
 			local signups = it.call == "signups"
 			h.call:SetShown(it.call ~= nil)
 			h.call:SetText(signups and L.RAIDS_CALL_SIGNUPS or L.RAIDS_CALL)
