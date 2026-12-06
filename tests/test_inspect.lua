@@ -302,15 +302,16 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(Tip(c.K, p.model):find(L.INSPECT_MODEL_BODY, 1, true), "подсказка: пол и лицо могут быть не её")
 	T.ok(p.actor.worn.own, "предметы — когда модель загрузится")
 	T.eq(p.model.alpha, 0, "в своём не виден")
-	-- Пока модель грузится, игра называет размеры неверно: камера идёт за ними, пока не уляжется.
+	-- Пока модель грузится, игра называет размеры неверно: камера идёт за ними, пока не уляжется, а рост
+	-- не меньше обычного для расы — у ночного эльфа 2.
 	c.K.modelBox = { -0.2, -0.2, 0.6, 0.2, 0.2, 1.2 }
 	Frames(w, p.model, 1)
 	T.ok(p.model.camera.x and p.model.camera.x > 0, "камера перед моделью")
-	T.ok(math.abs(p.model.camera.z - 0.9) < 0.01, "середина неполной рамки: " .. tostring(p.model.camera.z))
+	T.ok(math.abs(p.model.camera.z - 1) < 0.01, "неполная рамка — рост расы от земли: " .. tostring(p.model.camera.z))
 	local near = p.model.camera.x
-	c.K.modelBox = { -0.3, -0.5, 0, 0.3, 0.5, 2 }
+	c.K.modelBox = { -0.3, -0.5, 0, 0.3, 0.5, 2.4 }
 	Frames(w, p.model, 1)
-	T.ok(p.model.camera.z > 0.9 and p.model.camera.z < 1.1, "на середине роста: " .. tostring(p.model.camera.z))
+	T.ok(math.abs(p.model.camera.z - 1.2) < 0.01, "на середине роста: " .. tostring(p.model.camera.z))
 	T.ok(p.model.camera.x > near, "отъехала: модель выше")
 	T.eq(p.actor.undressed, 1, "сначала раздеть")
 	T.no(p.actor.worn.own, "своё снято")
@@ -328,7 +329,7 @@ T.test("inspect pane: кукла на месте правой панели «Г�
 	T.ok(p.actor.worn[12640] and p.actor.worn[2852] and p.actor.worn[3104], "на месте")
 	for _, line in ipairs(c.K.ns.db.log) do T.no(line:find("осмотр", 1, true), line) end
 	-- Улеглась — камера стоит: качание в покое её не трогает.
-	c.K.modelBox = { -0.3, -0.5, 0.01, 0.3, 0.5, 2.01 }
+	c.K.modelBox = { -0.3, -0.5, 0.01, 0.3, 0.5, 2.41 }
 	local z = p.model.camera.z
 	Frames(w, p.model, 1)
 	T.eq(p.model.camera.z, z, "мелкая перемена — камера на месте")
@@ -451,6 +452,33 @@ T.test("inspect pane: своя раса — свой персонаж без с�
 	NoErrors(c.K, "Карл")
 end)
 
+T.test("inspect pane: колесо мыши — ближе и выше, дальше; новая модель — с начала", function()
+	local w, c = Build()
+	c.K.ns.UI.Toggle("groups")
+	local p = c.K.ns.InspectPane.frames
+	c.K.ns.InspectPane.Open("Вера Верная")
+	w:Run(5)
+	Frames(w, p.model, 40)
+	local x, z = p.model.camera.x, p.model.camera.z
+	local wheel = p.model:GetScript("OnMouseWheel")
+	wheel(p.model, 1)
+	T.ok(p.model.camera.x < x, "ближе")
+	T.ok(p.model.camera.z > z, "и выше: к груди и лицу")
+	for _ = 1, 10 do wheel(p.model, 1) end
+	local close = p.model.camera.x
+	T.ok(math.abs(close - x * 0.35) < 0.01, "не ближе предела: " .. tostring(close / x))
+	for _ = 1, 20 do wheel(p.model, -1) end
+	T.ok(math.abs(p.model.camera.x - x * 1.6) < 0.01, "не дальше предела")
+	T.eq(p.model.camera.z, z, "дальше — смотрит в середину")
+	T.ok(Tip(c.K, p.model):find(c.K.ns.L.INSPECT_MODEL_TURN, 1, true), "подсказка о колесе")
+	-- Другая модель — снова целиком.
+	c.K.ns.InspectPane.Open("Арагорн Светлый")
+	w:Run(5)
+	Frames(w, p.model, 40)
+	T.ok(math.abs(p.model.camera.x - x) < 0.01, "расстояние по модели, без приближения")
+	NoErrors(c.K, "Карл")
+end)
+
 T.test("inspect pane: игра одела модель в своё позже — второе одевание снимает", function()
 	local w, c = Build()
 	c.K.ns.UI.Toggle("groups")
@@ -481,8 +509,9 @@ T.test("inspect pane: своё тело ждёт данных предметов
 	local L = c.K.ns.L
 	c.K.ns.UI.Toggle("groups")
 	local p = c.K.ns.InspectPane.frames
-	-- Данные идут две секунды: тело ждёт и одевается целиком.
-	c.K.itemDelay = 2
+	-- Данные идут почти три секунды: тело ждёт и одевается целиком, а камера, пока его не видно, идёт за
+	-- размерами и после FIT_TIME от загрузки.
+	c.K.itemDelay = 2.8
 	c.K.ns.InspectPane.Open("Вера Верная")
 	for _ = 1, 30 do
 		w:Run(0.1)
@@ -492,6 +521,11 @@ T.test("inspect pane: своё тело ждёт данных предметов
 	T.eq(p.actor.unit, "player")
 	T.eq(p.model.alpha, 0, "пока данных нет — не видно")
 	T.eq(p.actor.undressed, 0, "и не раздето")
+	Frames(w, p.model, 21)
+	T.eq(p.model.alpha, 0, "всё ещё не видно")
+	c.K.modelBox = { -0.3, -0.5, 0, 0.3, 0.5, 2.4 }
+	Frames(w, p.model, 1)
+	T.ok(math.abs(p.model.camera.z - 1.2) < 0.01, "камера идёт за размерами: " .. tostring(p.model.camera.z))
 	Frames(w, p.model, 40)
 	T.eq(p.actor.race, 4, "своё тело с расой Веры")
 	T.eq(p.actor.worn[12640], true, "шлем")

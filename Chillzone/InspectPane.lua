@@ -14,7 +14,8 @@
 -- повторно, а через WEAR_AGAIN своё тело одевается ещё раз: если игра догрузила модель позже, на ней не
 -- останется своего. Что пошло не так — строка в журнале. Камера своя: по размерам модели,
 -- чтобы любая раса стояла целиком; первые секунды после загрузки размеры перемеряются — пока модель
--- грузится, игра называет их неверно. Поворот — мышью. Клиент без сцены или ответ без расы и облика —
+-- грузится, игра называет их неверно, а рост не меньше обычного для расы. Поворот — мышью, колесо —
+-- ближе или дальше. Клиент без сцены или ответ без расы и облика —
 -- модели нет; не нарисовалась — строка в журнале.
 -- Встаёт на место правой панели вкладки «Группы» (GroupsPane), как список занятий игры.
 -- Данные — Inspect.lua, строки — Views.Inspect*.
@@ -34,6 +35,10 @@ local LIGHTS = 595 -- сцена окна персонажа игры: моде�
 local FOV = 0.6 -- поле зрения камеры по вертикали, радиан
 local ROOM = 1.12 -- запас вокруг модели в кадре
 local TALL = 2.1 -- рост модели, пока игра его не назвала
+-- Рост модели не меньше обычного для её расы (с запасом вниз): пока модель не видна, игра может назвать
+-- размеры неверно, и модель выходила обрезанной сверху и снизу.
+local RACE_TALL = { [1] = 1.8, [2] = 1.8, [3] = 1.25, [4] = 2, [5] = 1.65, [6] = 2.2, [7] = 0.85, [8] = 1.9 }
+local ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.35, 1.6, 0.8 -- колесо мыши: доля расстояния камеры и шаг
 local LOAD_WAIT = 5 -- столько ждём загрузки модели
 local FIT_TIME = 2.5 -- столько после загрузки камера следит за размерами модели
 local FIT_MOVE = 0.03 -- доля роста, на которую должны сдвинуться размеры, чтобы камера пошла за ними
@@ -49,8 +54,8 @@ local WORN = {
 local TRY = Enum and Enum.ItemTryOnReason or {}
 local TRY_OK, TRY_LATER = TRY.Success or 0, TRY.DataPending or 3
 local frame, changed
-local model -- { scene, actor, sig, gear, how, failed, told, wornTold, trace, at, loaded, box, dress, facing, dragX,
--- busy }
+local model -- { scene, actor, sig, gear, how, race, failed, told, wornTold, trace, at, loaded, seen, box, zoom,
+-- dress, facing, dragX, busy }
 local slots = {} -- [ячейка] = кнопка
 local shown = {} -- [ячейка] = номер предмета на кукле
 local target -- { name, key, guild, class, level }: кого осматриваем
@@ -171,9 +176,27 @@ local function Box(actor)
 	return r[3] * scale, tall, wide
 end
 
--- Камера по модели: смотрит ей в лицо с такого расстояния, чтобы она вся помещалась в кадр с запасом
--- и по высоте, и по ширине. Рост, пока игра его не назвала, — человеческий. Модель в покое чуть
--- качается: камера идёт только за заметной переменой размеров, а измеренные не меняет на догадку.
+-- Камера по рамке model.box: смотрит модели в лицо с такого расстояния, чтобы она вся помещалась в
+-- кадр с запасом и по высоте, и по ширине. Колесо мыши (model.zoom) двигает камеру ближе или дальше и
+-- ближе к модели смотрит выше, на грудь и лицо.
+local function Place()
+	local box, scene = model.box, model.scene
+	if not box then return end
+	local t = math.tan(FOV / 2)
+	local dist = math.max(box.tall * ROOM / (2 * t), box.wide * ROOM * box.h / (2 * t * box.w))
+	local zoom = model.zoom or 1
+	local focus = 0.5 + (zoom < 1 and 0.3 * (1 - zoom) / (1 - ZOOM_MIN) or 0)
+	dist = dist * zoom
+	Call(scene, "SetCameraFieldOfView", FOV)
+	Call(scene, "SetCameraNearClip", 0.05)
+	Call(scene, "SetCameraFarClip", dist * 3 + 10)
+	Call(scene, "SetCameraOrientationByYawPitchRoll", math.pi, 0, 0)
+	Call(scene, "SetCameraPosition", dist, 0, box.low + box.tall * focus)
+end
+
+-- Рамка модели по её размерам, не ниже обычного для расы. Рост, пока игра его не назвала, — человеческий.
+-- Модель в покое чуть качается: камера идёт только за заметной переменой размеров, а измеренные не
+-- меняет на догадку.
 local function Fit()
 	local scene = model.scene
 	local w, h = scene:GetWidth() or 0, scene:GetHeight() or 0
@@ -181,6 +204,12 @@ local function Fit()
 	local low, tall, wide = Box(model.actor)
 	local measured = low ~= nil
 	if not measured then low, tall, wide = 0, TALL, TALL / 2 end
+	local least = RACE_TALL[model.race or 0]
+	if least then
+		local top = math.max(low + tall, least)
+		low = math.min(low, 0)
+		tall = top - low
+	end
 	local last = model.box
 	if last and last.measured and not measured then return end
 	if last and last.measured == measured and last.w == w and last.h == h
@@ -189,13 +218,7 @@ local function Fit()
 		return
 	end
 	model.box = { low = low, tall = tall, wide = wide, w = w, h = h, measured = measured }
-	local t = math.tan(FOV / 2)
-	local dist = math.max(tall * ROOM / (2 * t), wide * ROOM * h / (2 * t * w))
-	Call(scene, "SetCameraFieldOfView", FOV)
-	Call(scene, "SetCameraNearClip", 0.05)
-	Call(scene, "SetCameraFarClip", dist * 3 + 10)
-	Call(scene, "SetCameraOrientationByYawPitchRoll", math.pi, 0, 0)
-	Call(scene, "SetCameraPosition", dist, 0, low + tall / 2)
+	Place()
 end
 
 -- Модель не нарисовалась: убрать её и сказать в журнале один раз на игрока и снаряжение.
@@ -245,7 +268,7 @@ local function Plain(all)
 	m.how = "plain"
 	Call(m.scene, "SetAlpha", 1)
 	Call(actor, "SetYaw", m.facing)
-	m.at, m.loaded, m.box = GetTime(), nil, nil
+	m.at, m.loaded, m.seen, m.box = GetTime(), nil, nil, nil
 	m.dress = Outfit(all, 1, 0)
 	return true
 end
@@ -301,6 +324,7 @@ local function Wear(now)
 	end
 	-- Своё тело грузится одетым в своё и до этого не видно.
 	Call(model.scene, "SetAlpha", 1)
+	model.seen = model.seen or now
 	d.tries = d.tries + 1
 	if #again > 0 and d.tries < WEAR_TRIES then
 		d.list, d.next = again, now + WEAR_GAP
@@ -340,7 +364,10 @@ local function Step(scene)
 			end
 		else
 			m.loaded = m.loaded or now
-			local fitting = now - m.loaded <= FIT_TIME
+			-- Своё тело до раздевания не видно, и его размеры игра может назвать неверно: камера идёт за
+			-- ними, пока оно не стало видно, и ещё FIT_TIME после этого.
+			local hidden = m.how == "body" and not m.seen
+			local fitting = hidden or now - (m.seen or m.loaded) <= FIT_TIME
 			if fitting or not m.box then Fit() end
 			if m.dress then Wear(now) end
 			m.busy = fitting or not m.box or m.dress ~= nil
@@ -378,6 +405,12 @@ local function BuildModel(width, height)
 		Wake()
 	end)
 	scene:SetScript("OnMouseUp", function() model.dragX = nil end)
+	scene:EnableMouseWheel(true)
+	scene:SetScript("OnMouseWheel", function(_, delta)
+		local zoom = (model.zoom or 1) * (delta > 0 and ZOOM_STEP or 1 / ZOOM_STEP)
+		model.zoom = math.max(ZOOM_MIN, math.min(ZOOM_MAX, zoom))
+		Place()
+	end)
 	scene:SetScript("OnHide", function(self)
 		model.dragX, model.busy = nil, false
 		self:SetScript("OnUpdate", nil)
@@ -591,10 +624,11 @@ local function Dress(st)
 	Call(actor, "SetPosition", 0, 0, 0)
 	Call(actor, "SetPitch", 0)
 	Call(actor, "SetRoll", 0)
-	m.facing = 0
+	m.facing, m.zoom = 0, 1
 	Call(actor, "SetYaw", 0)
 	Call(actor, "Show")
-	m.at, m.loaded, m.box, m.busy = GetTime(), nil, nil, true
+	m.race = own and MyRace() or gear.race
+	m.at, m.loaded, m.seen, m.box, m.busy = GetTime(), nil, nil, nil, true
 	m.dress = not own and Outfit(Visible(gear), 1, 0) or nil
 	m.scene:Show()
 	Wake()
