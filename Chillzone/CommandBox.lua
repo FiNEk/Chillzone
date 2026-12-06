@@ -53,8 +53,15 @@ function Box.New(parent, width, onChange)
 	edit:SetAutoFocus(false)
 	edit:SetMaxLetters(80)
 	f.edit = edit
+	-- Почему команду вводит сам игрок — за значком «?» справа от поля, та же подсказка у поля.
+	f.help = ns.UI.Help(f)
+	f.help:SetPoint("LEFT", edit, "RIGHT", 8, 0)
+	f.help.tip = function(tt)
+		tt:AddLine(f.title:GetText() or "", 1, 0.82, 0, true)
+		tt:AddLine(f.tip or L.COMMAND_TIP, 1, 1, 1, true)
+	end
 	f.hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	f.hint:SetPoint("LEFT", edit, "RIGHT", 10, 0)
+	f.hint:SetPoint("LEFT", f.help, "RIGHT", 6, 0)
 	f.hint:SetJustifyH("LEFT")
 	f.hint:SetWordWrap(false)
 	f.close = Button(f, L.COMMAND_CLOSE, 80, function() f:Stop() end)

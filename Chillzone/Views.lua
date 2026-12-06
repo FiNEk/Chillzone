@@ -1080,13 +1080,13 @@ function Views.RaidViewRows(id)
 	local accepted = ns.Raids.Signups(id, "accepted")
 	out[#out + 1] = {
 		header = L.RAIDS_ROSTER_HEADER:format(ns.Raids.Size(id), raid.cap), call = #accepted > 0 and "signups" or nil,
-		any = Any(accepted), tip = L.RAIDS_ROSTER_TIP,
+		any = Any(accepted),
 	}
 	if #accepted == 0 then out[#out + 1] = { none = L.RAIDS_ROSTER_NONE } end
 	for _, s in ipairs(accepted) do out[#out + 1] = Player(s, "accepted") end
 	local banned = ns.Raids.Banned(id)
 	if #banned > 0 then
-		out[#out + 1] = { header = L.RAIDS_BANNED_HEADER:format(#banned), tip = L.RAIDS_BANNED_TIP }
+		out[#out + 1] = { header = L.RAIDS_BANNED_HEADER:format(#banned) }
 		for _, b in ipairs(banned) do
 			out[#out + 1] = { key = b.key, who = b.name, class = b.class, kind = "banned", name = Views.Name(b.name, b.class), tip = Tip(b) }
 		end

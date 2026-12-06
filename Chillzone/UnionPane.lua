@@ -120,6 +120,9 @@ local function HeaderAt(i)
         GameTooltip:Show()
     end)
     header:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- Пояснение раздела — за значком «?» после названия.
+    header.help = ns.UI.Help(header)
+    header.help:SetPoint("LEFT", header.label, "RIGHT", 6, 0)
     headers[i] = header
     return header
 end
@@ -206,8 +209,10 @@ function P.Render()
             headerCount = headerCount + 1
             local header = HeaderAt(headerCount)
             header.title, header.tip = section.title, section.tip
-            header.label:SetText(section.tip and section.title .. " |cff808080(?)|r" or section.title)
+            header.label:SetText(section.title)
             header:EnableMouse(section.tip ~= nil)
+            header.help.tip = section.tip and ns.UI.HelpTip(section.title, section.tip) or nil
+            header.help:SetShown(section.tip ~= nil)
             Place(header, y)
             y = y + HEADER_HEIGHT + HEADER_GAP
             for _, item in ipairs(section.items) do
