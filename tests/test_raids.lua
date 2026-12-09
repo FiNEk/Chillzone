@@ -1,5 +1,6 @@
 -- Расписание рейдов: формат G2, право планировать, расписание в своей и чужой гильдии, хранение и
--- ответ на GQ, отмена и срок, до пяти рейдов у автора, сохранения и прошлый состав, вкладка и форма;
+-- ответ на GQ, отмена и срок, до пяти рейдов у руководства и до двух у рядового, полное расписание и
+-- частота повторов, сохранения и прошлый состав, вкладка и форма;
 -- запись заранее (GB, GC, GD) и решения автора: принять ролью, отклонить, закрыть запись.
 local T = ...
 local Wow = assert(loadfile(T.ROOT .. "/tests/wow.lua"))(T)
@@ -223,29 +224,171 @@ T.test("raids: рейд главы видят своя гильдия и чуж�
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
-T.test("raids: планируют главы, офицеры и связные; подпись рядового не принимается", function()
+-- Рейд, подписанный в обход Raids.Plan: как у изменённого клиента.
+local function Forge(cl, title, start)
+	local msg = cl.ns.Codec.EncodeRaid({
+		mode = "R", id = cl.ns.ServerTime(), guild = cl.guild, class = cl.class, level = 60, start = start,
+		size = 1, cap = 10, roles = { t = 1, h = 2, d = 7 }, min = 0, title = title, note = "",
+	})
+	cl.ns.Security.Seal(cl.ns.Codec.WrapRaid(msg), function(wire)
+		cl.ns.Comm.Send("GUILD", wire, {})
+		cl.ns.Relay.Out("P", wire)
+	end)
+end
+
+T.test("raids: планирует любой участник, у рядового до двух рейдов, рейд руководства отмечен", function()
 	local w, c = Build()
+	local C, L = c.R.ns.Config, c.R.ns.L
+	local R = c.R.ns.Raids
 	T.ok(c.A.ns.Raids.CanPlan(), "офицер")
 	T.ok(c.E.ns.Raids.CanPlan(), "связной")
-	T.no(c.R.ns.Raids.CanPlan(), "рядовой")
-	local ok, why = c.R.ns.Raids.Plan(Spec(c.R))
+	T.ok(R.CanPlan(), "рядовой")
+	T.eq(c.K.ns.Raids.MyLimit(), C.RAIDS_MINE)
+	T.eq(c.E.ns.Raids.MyLimit(), C.RAIDS_MINE)
+	T.eq(R.MyLimit(), C.RAIDS_MINE_MEMBER)
+	T.ok(C.RAIDS_MINE_MEMBER < C.RAIDS_MINE)
+	local now = c.R.ns.ServerTime()
+	for i = 1, C.RAIDS_MINE_MEMBER do
+		T.ok(R.Plan(Spec(c.R, { title = "Зул'Гуруб", start = now + i * 86400, cap = 20 })), "рейд рядового " .. i)
+		w:Run(C.RAIDS_PLAN_GAP + 1)
+	end
+	local ok, why, arg = R.Plan(Spec(c.R, { title = "Лишний", start = now + 9 * 86400 }))
 	T.no(ok)
-	T.eq(why, "rights")
+	T.eq(why, "limit")
+	T.eq(arg, C.RAIDS_MINE_MEMBER)
+	T.eq(c.R.ns.Views.RaidWhy(why, arg), L.RAIDS_WHY_LIMIT:format(C.RAIDS_MINE_MEMBER))
+	-- Вкладки «+ Новый» у рядового с двумя рейдами нет.
+	c.R.ns.UI.Toggle("groups")
+	c.R.ns.RaidsPane.Open()
+	local shown = 0
+	for _, tab in ipairs(c.R.ns.RaidsPane.frames.tabs) do
+		if tab:IsShown() then
+			shown = shown + 1
+			T.ok(tab.raid, "только вкладки рейдов")
+		end
+	end
+	T.eq(shown, C.RAIDS_MINE_MEMBER)
 	T.ok(c.E.ns.Raids.Plan(Spec(c.E, { title = "Логово Ониксии", cap = 40 })))
 	w:Run(30)
-	T.ok(Seen(c.V, c.E), "рейд связного дошёл")
-	-- Рядовой подписал рейд в обход проверки: получатели его отбрасывают.
-	local msg = c.R.ns.Codec.EncodeRaid({
-		mode = "R", id = c.R.ns.ServerTime(), guild = "Чиллзон", class = "MAGE", level = 60, start = c.R.ns.ServerTime() + 3600,
-		size = 1, cap = 10, roles = { t = 1, h = 2, d = 7 }, min = 0, title = "Поддельный рейд", note = "",
-	})
-	c.R.ns.Security.Seal(c.R.ns.Codec.WrapRaid(msg), function(wire)
-		c.R.ns.Comm.Send("GUILD", wire, {})
-		c.R.ns.Relay.Out("P", wire)
-	end)
+	for _, viewer in ipairs({ c.A, c.K, c.E, c.V, c.B }) do
+		T.eq(#SeenAll(viewer, c.R), C.RAIDS_MINE_MEMBER, viewer:Name() .. " видит рейды рядового")
+	end
+	T.eq(Seen(c.V, c.R).role, "member")
+	T.eq(Seen(c.V, c.E).role, "rank")
+	-- На доске у рейда связного — его звание, у рейда рядового звания нет; подсказка говорит, чей рейд.
+	c.V.ns.UI.Toggle("groups")
+	local lead, member = RaidRow(c.V, c.E), RaidRow(c.V, c.R)
+	T.ok(lead.name:GetText():find(L.RAIDS_ROLE.rank, 1, true), "звание связного")
+	T.ok(Tip(c.V, lead):find(L.RAIDS_TIP_LEAD:format(L.RAIDS_ROLE.rank), 1, true))
+	for _, role in pairs(L.RAIDS_ROLE) do T.no(member.name:GetText():find(role, 1, true), "у рядового нет " .. role) end
+	T.ok(Tip(c.V, member):find(L.RAIDS_TIP_MEMBER, 1, true))
+	-- В подробностях — то же в подсказке у собирающего.
+	member:Click()
+	T.ok(Tip(c.V, c.V.ns.RaidsPane.frames.card.author):find(L.RAIDS_TIP_MEMBER, 1, true))
+	-- Третий рейд рядового в обход Plan: получатели держат два, новый вытесняет давний.
+	Forge(c.R, "Поддельный рейд", now + 3600)
 	w:Run(30)
-	for _, viewer in ipairs({ c.A, c.K, c.V, c.B }) do T.no(Seen(viewer, c.R), viewer:Name() .. " не принял") end
-	T.ok(c.K.ns.Raids.stats.rights > 0, "отказ посчитан")
+	for _, viewer in ipairs({ c.A, c.K, c.V, c.B }) do
+		local seen = SeenAll(viewer, c.R)
+		T.eq(#seen, C.RAIDS_MINE_MEMBER, viewer:Name() .. " держит не больше двух")
+		T.eq(seen[1].title, "Поддельный рейд", viewer:Name() .. " принял новый")
+	end
+	-- Роль подтверждена раньше AUTH_ROLE_TTL до подписи — рейд не принимается.
+	local V = c.V.ns
+	local before = V.Raids.stats.rights
+	local at = V.ServerTime()
+	local msg = V.Codec.EncodeRaid({
+		mode = "R", id = at, guild = "Чиллзон", class = "MAGE", level = 60, start = at + 3600,
+		size = 1, cap = 10, roles = { t = 1, h = 2, d = 7 }, min = 0, title = "Старая подпись", note = "",
+	})
+	V.Raids.Receive(msg, "Фальш Старый", "RELAY", { authenticated = true, wire = "S1~x~" .. at .. "~1~", certificate = {
+		key = V.Util.Key("Фальш Старый"), name = "Фальш Старый", guild = "Чиллзон", role = "member",
+		issued = at - V.Config.AUTH_ROLE_TTL - 60,
+	} })
+	T.eq(V.Raids.stats.rights, before + 1, "отказ посчитан")
+	for _, e in pairs(V.store.raids.list) do T.ok(e.title ~= "Старая подпись", "не принят") end
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
+T.test("raids: полное расписание вытесняет сначала рейды участников, рейд руководства — только руководство", function()
+	local w, c = Build()
+	local C = c.V.ns.Config
+	C.RAIDS_MAX = 3
+	local now = c.K.ns.ServerTime()
+	local function Titles()
+		local out = {}
+		for _, e in pairs(c.V.ns.store.raids.list) do out[#out + 1] = e.title end
+		table.sort(out)
+		return table.concat(out, ", ")
+	end
+	local day = 86400
+	T.ok(c.R.ns.Raids.Plan(Spec(c.R, { title = "Р5", start = now + 5 * day })))
+	w:Run(C.RAIDS_PLAN_GAP + 1)
+	local ok, r8 = c.R.ns.Raids.Plan(Spec(c.R, { title = "Р8", start = now + 8 * day }))
+	T.ok(ok)
+	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { title = "К20", start = now + 20 * day })))
+	w:Run(30)
+	T.eq(Titles(), "К20, Р5, Р8", "расписание полно")
+	-- Рейд руководства вытесняет рейд участника, даже если сам дальше.
+	T.ok(c.A.ns.Raids.Plan(Spec(c.A, { title = "А25", start = now + 25 * day })))
+	w:Run(30)
+	T.eq(Titles(), "А25, К20, Р5")
+	T.ok(c.E.ns.Raids.Plan(Spec(c.E, { title = "Е27", start = now + 27 * day })))
+	w:Run(30)
+	T.eq(Titles(), "А25, Е27, К20", "рейдов участников не осталось")
+	-- Рейд участника рейд руководства не вытесняет, даже ближний.
+	T.ok(c.R.ns.Raids.Cancel(r8))
+	w:Run(C.RAIDS_PLAN_GAP + 1)
+	T.ok(c.R.ns.Raids.Plan(Spec(c.R, { title = "Р3", start = now + 3 * day })))
+	w:Run(30)
+	T.eq(Titles(), "А25, Е27, К20")
+	-- Из рейдов руководства вытесняется самый дальний, и только более близким.
+	w:Run(C.RAIDS_PLAN_GAP + 1)
+	T.ok(c.K.ns.Raids.Plan(Spec(c.K, { title = "К22", start = now + 22 * day })))
+	w:Run(30)
+	T.eq(Titles(), "А25, К20, К22")
+	T.ok(c.B.ns.Raids.Plan(Spec(c.B, { title = "Б26", start = now + 26 * day })))
+	w:Run(30)
+	-- Б26 из своей гильдии приходит по GUILD, расписание полно, а он дальше всех.
+	T.eq(Titles(), "А25, К20, К22")
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
+T.test("raids: чем больше расписание, тем реже повтор; пониженный рассылает только свои два", function()
+	local w, c = Build()
+	local C = c.V.ns.Config
+	local list = c.V.ns.store.raids.list
+	T.eq(c.V.ns.Raids.Every(), C.RAIDS_EVERY, "пустое расписание")
+	local now = c.V.ns.ServerTime()
+	for i = 1, 100 do list["x#" .. i] = { start = now + 86400, title = "x", guild = "Чиллзон", author = "x" } end
+	T.eq(c.V.ns.Raids.Every(), math.max(C.RAIDS_EVERY, math.ceil(100 / C.RAIDS_PER_MIN)))
+	for i = 101, 400 do list["x#" .. i] = { start = now + 86400, title = "x", guild = "Чиллзон", author = "x" } end
+	T.eq(c.V.ns.Raids.Every(), C.RAIDS_EVERY_MAX, "не реже RAIDS_EVERY_MAX")
+	for k in pairs(list) do list[k] = nil end
+	-- Офицер с тремя рейдами стал рядовым: новые не планирует, повторяет только два ближних.
+	local A = c.A.ns
+	for i = 1, 3 do
+		T.ok(A.Raids.Plan(Spec(c.A, { title = "Рейд " .. i, start = A.ServerTime() + i * 86400 })))
+		w:Run(C.RAIDS_PLAN_GAP + 1)
+	end
+	w:Run(30)
+	T.eq(#SeenAll(c.V, c.A), 3)
+	c.A.rank = 3
+	for _, cl in ipairs(w.clients) do cl.ns.Roster.Scan() end
+	T.eq(A.Raids.MyLimit(), C.RAIDS_MINE_MEMBER)
+	local sent = {}
+	for i, r in ipairs(A.Raids.Mine()) do sent[i] = r.sentAt end
+	-- Сертификат с прежней ролью снят, новый выдаётся не сразу.
+	w:Run(120)
+	T.ok(A.Security.MyCertificate(), "сертификат участника")
+	local ok, why = A.Raids.Plan(Spec(c.A, { title = "Ещё", start = A.ServerTime() + 9 * 86400 }))
+	T.no(ok)
+	T.eq(why, "limit")
+	w:Run(C.RAIDS_EVERY_MAX * 60 + 60)
+	local mine = A.Raids.Mine()
+	T.ok(mine[1].sentAt > sent[1] and mine[2].sentAt > sent[2], "два ближних повторяются")
+	T.eq(mine[3].sentAt, sent[3], "третий — нет")
+	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
 T.test("raids: правка, повтор, отмена и срок; места и роли проверяются", function()
@@ -531,11 +674,11 @@ end)
 ---------------------------------------------------------------------------
 -- Вкладка
 ---------------------------------------------------------------------------
-T.test("raids pane: офицер планирует рейд из формы, рядовой кнопки не видит, рейд — на доске у всех", function()
+T.test("raids pane: офицер планирует рейд из формы, рядовой кнопку тоже видит, рейд — на доске у всех", function()
 	local w, c = Build()
 	local L = c.K.ns.L
 	c.R.ns.UI.Toggle("groups")
-	T.no(c.R.ns.GroupsPane.frames.idle.raid:IsShown(), "рядовой рейды не планирует")
+	T.ok(c.R.ns.GroupsPane.frames.idle.raid:IsShown(), "рядовой тоже планирует")
 	c.K.ns.UI.Toggle("groups")
 	local f, rp = c.K.ns.GroupsPane.frames, c.K.ns.RaidsPane.frames
 	T.ok(f.idle.raid:IsShown())

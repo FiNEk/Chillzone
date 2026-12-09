@@ -890,6 +890,14 @@ local SIGNUP_TEXT = {
 	declined = L.RAIDS_YOU_DECLINED, banned = L.RAIDS_YOU_BANNED, full = L.GROUPS_NO_ROOM_ROW,
 }
 
+-- Кто планирует рейд e: звание руководства для отметки на доске (nil — участник или неизвестно) и
+-- строка подсказки (nil — неизвестно: рейд сохранён версией, где планировало только руководство).
+function Views.RaidLead(e)
+	local lead = ns.Raids.Lead(e)
+	local role = lead and e.role and L.RAIDS_ROLE[e.role] or nil
+	return role, role and L.RAIDS_TIP_LEAD:format(role) or (not lead and L.RAIDS_TIP_MEMBER) or nil
+end
+
 local function RaidTip(e, own)
 	return function(tt)
 		tt:AddLine(Views.Name(e.name, e.class))
@@ -897,6 +905,8 @@ local function RaidTip(e, own)
 		if e.level and e.level > 0 then who = who .. ", " .. L.TIP_LEVEL:format(e.level) end
 		if e.class and L.CLASS[e.class] then who = who .. ", " .. L.CLASS[e.class] end
 		tt:AddLine(who, 0.8, 0.8, 0.8)
+		local _, lead = Views.RaidLead(e)
+		if lead then tt:AddLine(lead, 0.8, 0.8, 0.8, true) end
 		tt:AddLine(" ")
 		tt:AddLine(e.title, 1, 1, 1, true)
 		tt:AddLine(L.RAIDS_TIP_WHEN:format(Views.RaidWhen(e.start), Views.RaidIn(e.start)), 1, 0.82, 0)
@@ -927,13 +937,15 @@ local function RaidTip(e, own)
 	end
 end
 
--- Рейд на доске: когда сбор, куда, кого ищем; справа — запись, сохранение или сколько до сбора.
--- action: "signup" или "leave".
+-- Рейд на доске: когда сбор, куда, кого ищем, у рейда руководства — звание автора; справа — запись,
+-- сохранение или сколько до сбора. action: "signup" или "leave".
 local function RaidRow(e, own)
 	local level = (e.level and e.level > 0) and (", " .. e.level) or ""
+	local lead = Views.RaidLead(e)
 	local row = {
 		key = e.key, e = e, own = own, raid = true,
-		name = Views.Name(e.name, e.class) .. "  " .. GREY .. Codec.Plain(e.guild) .. level .. "|r",
+		name = Views.Name(e.name, e.class) .. "  " .. GREY .. Codec.Plain(e.guild) .. level .. "|r"
+			.. (lead and ("  " .. GOLD .. lead .. "|r") or ""),
 		tip = RaidTip(e, own),
 	}
 	local levels = ns.Groups.Needs(e.title, e.min, e.minIlvl)
@@ -1116,6 +1128,7 @@ local function OwnRaids()
 			guild = raid.guild or ns.MyGuild() or "", class = class, level = UnitLevel("player") or 0, id = raid.id,
 			start = raid.start, title = raid.title, note = raid.note, roles = ns.Raids.Left(raid.id),
 			size = ns.Raids.Size(raid.id), cap = raid.cap, min = raid.min, minIlvl = raid.minIlvl, lock = raid.lock,
+			role = ns.MyTrust() or "member",
 		}
 	end
 	return out

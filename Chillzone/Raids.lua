@@ -1,21 +1,27 @@
--- Chillzone: расписание рейдов. Глава, офицер или связной («Ветеран») гильдии объединения
--- заранее объявляет рейд: что, когда, кого ищем. Рейды живут отдельно от обычного объявления
--- (Groups.lua): у автора одно объявление и до RAIDS_MINE рейдов, у каждого свой номер (id).
+-- Chillzone: расписание рейдов. Любой участник гильдии объединения заранее объявляет рейд: что,
+-- когда, кого ищем. Рейды живут отдельно от обычного объявления (Groups.lua): у автора одно
+-- объявление и несколько рейдов, у каждого свой номер (id). Руководство гильдии (глава, офицер,
+-- связной — «Ветеран», Raids.LEADS) держит до RAIDS_MINE рейдов, остальные участники — до
+-- RAIDS_MINE_MEMBER; рейд руководства отмечен на доске.
 --
 -- Рейд G2 подписывается и расходится, как карточка мастера, только в конверте строки чата
 -- (Codec.WrapRaid): S1 по GUILD своей гильдии и через реле остальным (режим P). Реле, репортёры и
--- чат 0.20.1 и старше пересылают конверт как строку и молча отбрасывают. Право планировать —
--- роль в сертификате подписи (глава, офицер, связной), подтверждённая не раньше AUTH_ROLE_TTL до
--- подписи: подпись рядового получатели отбрасывают. Рейд у получателя — по ключу «автор#номер»
--- (Raids.Key); порядок пакетов одного рейда — по времени и номеру подписи S1, отменённый рейд (X)
--- старым пакетом не вернуть. Рейдов одного автора получатель держит не больше RAIDS_MINE: лишний
--- вытесняет тот, что дольше всех не повторялся (его отмена не дошла).
+-- чат 0.20.1 и старше пересылают конверт как строку и молча отбрасывают. Право и число рейдов —
+-- по роли в сертификате подписи, подтверждённой не раньше AUTH_ROLE_TTL до подписи: подпись со
+-- старой ролью получатели отбрасывают. Клиенты 0.21.0 и старше принимают только рейды
+-- руководства. Рейд у получателя — по ключу «автор#номер» (Raids.Key); порядок пакетов одного
+-- рейда — по времени и номеру подписи S1, отменённый рейд (X) старым пакетом не вернуть. Рейдов
+-- одного автора получатель держит не больше, чем бывает у его роли (Raids.Limit): лишний
+-- вытесняет тот, что дольше всех не повторялся (его отмена не дошла). Расписание полно
+-- (RAIDS_MAX) — новый рейд вытесняет сначала самый дальний рейд участника, а рейд руководства —
+-- только рейдом руководства.
 --
 -- Получатели хранят рейд в ns.store до начала и ещё RAIDS_AFTER: он виден и после /reload, и
 -- когда автор не в игре. Вошедший просит объявления запросом GQ (Groups.lua): автор повторяет
 -- свои рейды, а репортёр отдаёт сохранённые рейды тех, кто не в игре, пакетом GS по GUILD —
 -- подписанным пакетом автора, который получатель проверяет как обычно. Автор повторяет каждый
--- рейд раз в RAIDS_EVERY минут и после входа.
+-- рейд после входа и затем раз в Raids.Every() минут: чем больше расписание, тем реже, всё
+-- расписание — около RAIDS_PER_MIN повторов в минуту.
 --
 -- Сохранение: рейд, в названии которого есть название сохранения автора (GetSavedInstanceInfo),
 -- несёт номер инстанса и сохранения. Номер игроку не показывается: по нему клиент сравнивает
@@ -46,7 +52,9 @@ local Raids = {}
 ns.Raids = Raids
 
 Raids.CAPS = { 10, 20, 25, 40 }
-Raids.PLANNERS = { leader = true, officer = true, rank = true }
+-- Руководство гильдии: глава, офицер, связной. Их рейдов у автора больше, а из полного расписания
+-- они вытесняются последними.
+Raids.LEADS = { leader = true, officer = true, rank = true }
 -- «Кого ищем» по умолчанию для числа мест: без автора, танки, лекари, бойцы.
 Raids.NEED = {
 	[10] = { t = 2, h = 2, d = 5 }, [20] = { t = 2, h = 4, d = 13 }, [25] = { t = 2, h = 5, d = 17 },
@@ -110,16 +118,31 @@ end
 ---------------------------------------------------------------------------
 -- Право планировать
 ---------------------------------------------------------------------------
--- Подпись сертификатом c в момент at: роль главы, офицера или связного подтверждена не раньше
--- AUTH_ROLE_TTL до подписи (сертификат обновляется, пока владелец в игре).
+-- Подпись сертификатом c в момент at: роль автора в гильдии (руководство или участник) подтверждена
+-- не раньше AUTH_ROLE_TTL до подписи (сертификат обновляется, пока владелец в игре).
 local function Planner(c, at)
-	return c ~= nil and Raids.PLANNERS[c.role] == true and type(c.issued) == "number"
+	return c ~= nil and (Raids.LEADS[c.role] == true or c.role == "member") and type(c.issued) == "number"
 		and at - c.issued <= C.AUTH_ROLE_TTL and at >= c.issued - 60
 end
 
--- Могу ли я планировать рейды: моё звание в гильдии и сертификат.
+-- Сколько рейдов бывает у автора с ролью role: у руководства RAIDS_MINE, у участника RAIDS_MINE_MEMBER.
+function Raids.Limit(role)
+	return Raids.LEADS[role] and C.RAIDS_MINE or C.RAIDS_MINE_MEMBER
+end
+
+-- Рейд e подписан руководством. Рейд без роли сохранён версией, где планировало только оно.
+function Raids.Lead(e)
+	return e.role == nil or Raids.LEADS[e.role] == true
+end
+
+-- Могу ли я планировать рейды: любой участник гильдии объединения (сертификат проверяет Plan).
 function Raids.CanPlan()
-	return Raids.PLANNERS[ns.MyTrust() or ""] == true
+	return ns.IsMember()
+end
+
+-- Сколько рейдов можно мне: по моему званию в гильдии.
+function Raids.MyLimit()
+	return Raids.Limit(ns.MyTrust())
 end
 
 ---------------------------------------------------------------------------
@@ -279,11 +302,18 @@ local function Drop(key)
 	return true
 end
 
--- Самый далёкий по началу рейд: его вытесняет новый, когда хранилище полно.
-local function Furthest()
-	local key, start
+-- Рейд a важнее рейда b: рейд руководства важнее рейда участника, а из равных — ближний по началу.
+local function Outranks(a, b)
+	local lead = Raids.Lead(a)
+	if lead ~= Raids.Lead(b) then return lead end
+	return a.start < b.start
+end
+
+-- Наименее важный рейд хранилища: его вытесняет новый, когда хранилище полно.
+local function Victim()
+	local key
 	for k, e in pairs(store.list) do
-		if not start or e.start > start then key, start = k, e.start end
+		if not key or Outranks(store.list[key], e) then key = k end
 	end
 	return key
 end
@@ -344,7 +374,7 @@ function Raids.Receive(msg, _, dist, ctx)
 		Raids.stats.rights = Raids.stats.rights + 1
 		if not told[author] then
 			told[author] = true
-			ns.Log("рейды: рейд %s <%s> не принят: в подписи нет роли главы, офицера или связного (%s)", name, r.guild, via)
+			ns.Log("рейды: рейд %s <%s> не принят: роль в подписи не подтверждена (%s)", name, r.guild, via)
 		end
 		return
 	end
@@ -357,20 +387,28 @@ function Raids.Receive(msg, _, dist, ctx)
 		return
 	end
 	if ns.ServerTime() >= r.start + C.RAIDS_AFTER then return end
+	r.role = c.role
 	if not old then
-		-- У автора больше рейдов, чем бывает: отмена прежнего не дошла.
+		-- У автора больше рейдов, чем бывает у его роли: отмена прежнего не дошла или автора понизили.
+		local limit, dropped = Raids.Limit(c.role), false
 		local n, stale = ByAuthor(author)
-		if n >= C.RAIDS_MINE and stale then
-			local e = store.list[stale]
-			if not Newer(at, seq, e) then return end
-			ns.Log("рейды: рейд %s «%s» вытеснен его новым рейдом", name, e.title)
+		while n >= limit and stale and Newer(at, seq, store.list[stale]) do
+			ns.Log("рейды: рейд %s «%s» вытеснен его новым рейдом", name, store.list[stale].title)
 			Cancelled(stale)
 			Drop(stale)
+			dropped = true
+			n, stale = ByAuthor(author)
 		end
-		if Count() >= C.RAIDS_MAX then
-			local far = Furthest()
-			if not far or store.list[far].start <= r.start then return end
-			Drop(far)
+		-- Расписание полно: новый вытесняет наименее важный рейд, если сам важнее его.
+		local victim = n < limit and Count() >= C.RAIDS_MAX and Victim()
+		if n >= limit or (victim and not Outranks(r, store.list[victim])) then
+			if dropped then Changed() end
+			return
+		end
+		if victim then
+			local e = store.list[victim]
+			ns.Log("рейды: расписание полно, рейд %s «%s» вытеснен", e.name, e.title)
+			Drop(victim)
 		end
 		ns.Log("рейды: рейд %s <%s> принят (%s)", name, r.guild, via)
 	end
@@ -550,7 +588,8 @@ function Raids.Plan(spec)
 	if not ns.Security.MyCertificate() then return false, "nocert" end
 	local old = spec.id and Raids.MyRaid(spec.id)
 	if spec.id and not old then return false, "gone" end
-	if not old and #saved.mine >= C.RAIDS_MINE then return false, "limit", C.RAIDS_MINE end
+	local limit = Raids.MyLimit()
+	if not old and #saved.mine >= limit then return false, "limit", limit end
 	local title = Codec.GroupText(spec.title, Codec.GROUP_TITLE)
 	if title == "" then return false, "title" end
 	local now = ns.ServerTime()
@@ -1040,8 +1079,8 @@ ns.On("GROUPS_ASKED", function(sender)
 	if next(wires) and now - lastServeMine >= C.RAIDS_SERVE_GAP then
 		lastServeMine = now
 		ns.After(2 + 3 * math.random(), "raids answer", function()
-			for _, raid in ipairs(saved.mine) do
-				local wire = wires[raid.id]
+			for i, raid in ipairs(saved.mine) do
+				local wire = i <= Raids.MyLimit() and wires[raid.id]
 				if wire then ns.Comm.Send("GUILD", wire, { key = "raids:" .. raid.id }) end
 			end
 		end)
@@ -1068,6 +1107,14 @@ end)
 ---------------------------------------------------------------------------
 -- Расписание
 ---------------------------------------------------------------------------
+-- Минут между повторами своего рейда: чем больше рейдов в расписании, тем реже повторяется каждый,
+-- всё расписание — около RAIDS_PER_MIN повторов в минуту, но не чаще RAIDS_EVERY и не реже
+-- RAIDS_EVERY_MAX минут.
+function Raids.Every()
+	local n = Count() + #(saved and saved.mine or {})
+	return math.max(C.RAIDS_EVERY, math.min(C.RAIDS_EVERY_MAX, math.ceil(n / C.RAIDS_PER_MIN)))
+end
+
 local function Tick()
 	if not saved or not store then return end
 	local now = ns.ServerTime()
@@ -1083,10 +1130,14 @@ local function Tick()
 		end
 	end
 	if ns.IsMember() and not ns.Comm.InLockdown() and firstAt and ns.Now() >= firstAt then
-		for _, raid in ipairs(saved.mine) do
+		-- Рейды сверх числа моей роли (меня понизили) не рассылаются: у получателей они вытесняли бы
+		-- друг друга. Ближние идут первыми.
+		local every, limit = Raids.Every() * 60, Raids.MyLimit()
+		for i, raid in ipairs(saved.mine) do
+			if i > limit then break end
 			local id = raid.id
 			local since = now - (raid.sentAt or 0)
-			if not sealing[id] and (not wires[id] or (dirty[id] and since >= C.RAIDS_UPDATE_GAP) or since >= C.RAIDS_EVERY * 60) then
+			if not sealing[id] and (not wires[id] or (dirty[id] and since >= C.RAIDS_UPDATE_GAP) or since >= every) then
 				Broadcast(raid)
 			end
 		end
