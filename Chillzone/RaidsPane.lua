@@ -688,7 +688,7 @@ end
 -- подсказке.
 local function RenderTabs()
 	local mine, list = Raids.Mine(), {}
-	local new = #mine < C.RAIDS_MINE and Raids.CanPlan()
+	local new = #mine < Raids.MyLimit() and Raids.CanPlan()
 	local free = sideW - (new and NEW_TAB_W + 3 or 0) - 3 * math.max(0, #mine - 1)
 	local w = math.min(TAB_W, math.floor(free / math.max(1, #mine)))
 	for i, raid in ipairs(mine) do
@@ -820,6 +820,8 @@ local function BuildCard()
 		local e = cardKey and Raids.Get(cardKey)
 		if not e then return end
 		tt:AddLine(Views.Name(e.name, e.class))
+		local _, lead = Views.RaidLead(e)
+		if lead then tt:AddLine(lead, 0.8, 0.8, 0.8, true) end
 		tt:AddLine(L.GROUPS_TIP_INSPECT, 0.5, 0.83, 0.76)
 		tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 	end)
@@ -974,7 +976,8 @@ end
 function Pane.New()
 	if not frame then return end
 	if not Raids.CanPlan() then return Say("rights") end
-	if #Raids.Mine() >= C.RAIDS_MINE then return Say("limit", C.RAIDS_MINE) end
+	local limit = Raids.MyLimit()
+	if #Raids.Mine() >= limit then return Say("limit", limit) end
 	confirmAt = nil
 	OpenForm(nil)
 	onChange()
