@@ -293,20 +293,76 @@ T.test("raids: планирует любой участник, у рядовог
 		T.eq(#seen, C.RAIDS_MINE_MEMBER, viewer:Name() .. " держит не больше двух")
 		T.eq(seen[1].title, "Поддельный рейд", viewer:Name() .. " принял новый")
 	end
-	-- Роль подтверждена раньше AUTH_ROLE_TTL до подписи — рейд не принимается.
-	local V = c.V.ns
-	local before = V.Raids.stats.rights
-	local at = V.ServerTime()
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
+-- Сертификат участника обновляется раз в AUTH_TTL / 2, и обычно он выдан давно: часы, а то и дни.
+T.test("raids: рейд рядового с давним сертификатом и его повторы видят своя гильдия и чужая", function()
+	local w, c = Build()
+	local C = c.R.ns.Config
+	local issued = c.R.ns.Security.MyCertificate().issued
+	w:Run(C.AUTH_ROLE_TTL + 120)
+	local mine = c.R.ns.Security.MyCertificate()
+	T.eq(mine.issued, issued, "сертификат тот же")
+	T.eq(mine.role, "member")
+	T.ok(c.R.ns.ServerTime() - mine.issued > C.AUTH_ROLE_TTL, "роль в нём уже не свежая")
+	T.ok(c.R.ns.Raids.Plan(Spec(c.R, { title = "Зул'Гуруб", cap = 20 })))
+	w:Run(30)
+	for _, viewer in ipairs({ c.A, c.K, c.E, c.V, c.B }) do
+		local e = Seen(viewer, c.R)
+		T.ok(e, viewer:Name() .. " видит рейд рядового")
+		T.eq(e and e.role, "member", viewer:Name())
+	end
+	-- Повтор через Raids.Every() минут принимается так же: по нему видят и вошедшие позже.
+	local at = Seen(c.V, c.R).at
+	w:Run(C.RAIDS_EVERY_MAX * 60 + 60)
+	T.ok(Seen(c.V, c.R).at > at, "повтор принят")
+	T.eq(c.V.ns.Raids.stats.rights, 0, "отказов нет")
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
+-- Рейд «Фальш Старый» из Чиллзон у зрителя V через реле: подписан в at сертификатом с ролью role,
+-- выданным в issued.
+local function Fake(V, id, title, at, role, issued)
 	local msg = V.Codec.EncodeRaid({
-		mode = "R", id = at, guild = "Чиллзон", class = "MAGE", level = 60, start = at + 3600,
-		size = 1, cap = 10, roles = { t = 1, h = 2, d = 7 }, min = 0, title = "Старая подпись", note = "",
+		mode = "R", id = id, guild = "Чиллзон", class = "MAGE", level = 60, start = at + 3600,
+		size = 1, cap = 10, roles = { t = 1, h = 2, d = 7 }, min = 0, title = title, note = "",
 	})
 	V.Raids.Receive(msg, "Фальш Старый", "RELAY", { authenticated = true, wire = "S1~x~" .. at .. "~1~", certificate = {
-		key = V.Util.Key("Фальш Старый"), name = "Фальш Старый", guild = "Чиллзон", role = "member",
-		issued = at - V.Config.AUTH_ROLE_TTL - 60,
+		key = V.Util.Key("Фальш Старый"), name = "Фальш Старый", guild = "Чиллзон", role = role, issued = issued,
 	} })
+end
+
+T.test("raids: роль руководства без подтверждения — рейд участника, подпись раньше сертификата не принимается", function()
+	local _, c = Build()
+	local V = c.V.ns
+	local TTL = V.Config.AUTH_ROLE_TTL
+	local key = V.Util.Key("Фальш Старый")
+	local function Get(id) return V.store.raids.list[V.Raids.Key(key, id)] end
+	local at = V.ServerTime()
+	-- Сертификат участника выдан три дня назад: рейд принят, это рейд участника.
+	Fake(V, 1, "Давний участник", at, "member", at - 3 * 86400)
+	T.eq(Get(1) and Get(1).role, "member")
+	-- Роль офицера подтверждена раньше AUTH_ROLE_TTL до подписи: рейд участника. Рейдов участника уже
+	-- два — лишний не принимается и прежние не вытесняет: сертификат мог просто не успеть обновиться.
+	Fake(V, 2, "Офицер", at + 1, "officer", at - TTL - 60)
+	T.eq(Get(2) and Get(2).role, "member")
+	Fake(V, 3, "Третий", at + 2, "officer", at - TTL - 60)
+	T.no(Get(3), "у участника не больше двух")
+	T.ok(Get(1) and Get(2), "прежние на месте")
+	-- С подтверждённой ролью — рейд руководства, и третий принят.
+	Fake(V, 2, "Офицер", at + 3, "officer", at + 3)
+	T.eq(Get(2).role, "officer")
+	Fake(V, 3, "Третий", at + 4, "officer", at + 4)
+	T.eq(Get(3) and Get(3).role, "officer")
+	-- Повтор без подтверждения отметку руководства не снимает.
+	Fake(V, 2, "Офицер", at + 5, "officer", at - TTL - 60)
+	T.eq(Get(2).role, "officer")
+	-- Подписан раньше выдачи сертификата — не принят.
+	local before = V.Raids.stats.rights
+	Fake(V, 4, "Раньше сертификата", at + 6, "member", at + 6 + 120)
 	T.eq(V.Raids.stats.rights, before + 1, "отказ посчитан")
-	for _, e in pairs(V.store.raids.list) do T.ok(e.title ~= "Старая подпись", "не принят") end
+	T.no(Get(4))
 	for name, cl in pairs(c) do NoErrors(cl, name) end
 end)
 
