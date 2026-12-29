@@ -2,12 +2,14 @@
 -- правой панели «Групп», как осмотр снаряжения: форма нового рейда или правки и свои рейды —
 -- вкладками сверху (у автора их до пяти), у выбранного — когда сбор, сохранение, кто ждёт решения
 -- (принять ролью, отклонить, закрыть запись), состав («Позвать всех»), кому закрыта запись и прошлый
--- состав («Позвать в сети»). Открывают её кнопка «Запланировать рейд» или «Мои рейды» справа на
--- «Группах» и щелчок по своему рейду на доске. Правый щелчок по игроку своего рейда — меню со всеми
--- действиями над ним (GroupsPane.UI.Menu). Щелчок по чужому рейду на доске открывает здесь же его
--- подробности (Pane.Preview): кто собирает (щелчок — его снаряжение), кого ищут, требования, сохранение,
--- примечание, своя запись, свои роли и «Записаться». Кнопки «Записаться» и «Выписаться» в строке рейда
--- на доске и в подробностях ведёт Pane.Act.
+-- состав («Позвать в сети»). У принятого вместо ролей — значок его роли: щелчок меняет роль на любую.
+-- Открывают её кнопка «Запланировать рейд» или «Мои рейды» справа на «Группах» и щелчок по своему рейду
+-- на доске. Правый щелчок по игроку своего рейда — меню со всеми действиями над ним
+-- (GroupsPane.UI.Menu). Щелчок по чужому рейду на доске открывает здесь же его подробности
+-- (Pane.Preview): кто собирает (щелчок — его снаряжение), кого ищут, требования, сохранение, примечание,
+-- своя запись, свои роли и «Записаться», а у принятого — состав, если автор открыл его галочкой
+-- «Показывать состав принятым» в форме (Raids.WantRoster просит его, пока панель на экране). Кнопки
+-- «Записаться» и «Выписаться» в строке рейда на доске и в подробностях ведёт Pane.Act.
 --
 -- Время сбора игрок задаёт по своим часам: день — в календаре на месяц (недели по строкам с понедельника,
 -- выбрать можно сегодня и ещё четыре недели вперёд, другой месяц — стрелками, как в календаре игры), часы и
@@ -39,6 +41,7 @@ local HOUR_DEFAULT, MINUTE_STEP = 20, 5 -- пустое поле часов ко
 local TAB_W, NEW_TAB_W, TAB_FULL = 92, 64, 80 -- вкладка уже TAB_FULL — подпись без времени
 local HEADER_H, PLAYER_H, NONE_H, SECTION_GAP = 22, 30, 40, 8 -- списки своего рейда
 local ICON_W = 18 -- кнопки в строке игрока
+local LIST_ROW_H = 18 -- строка состава в подробностях чужого рейда
 local CONFIRM = 5 -- секунд на второе нажатие «Отменить рейд»
 local RED, GREY = "|cffff4040", "|cff999999"
 local BAN_ICON = "Interface\\FriendsFrame\\StatusIcon-DnD"
@@ -50,7 +53,7 @@ local current -- номер своего рейда в виде
 local cardKey -- чужой рейд в подробностях (Raids.Key)
 local draft -- что в форме не лежит в полях ввода: { edit (номер рейда), day, cap, month = { year, month } }
 local confirmAt -- первое нажатие «Отменить рейд»
-local headerRows, playerRows, noneRows, tabs = {}, {}, {}, {}
+local headerRows, playerRows, noneRows, tabs, listRows = {}, {}, {}, {}, {}
 
 ---------------------------------------------------------------------------
 -- Время
@@ -147,6 +150,7 @@ local function OpenForm(id)
 	form.min:UpdateHint()
 	form.ilvl:UpdateHint()
 	SetNeed(raid and raid.need or Raids.NeedFor(draft.cap, 1))
+	form.open:SetChecked(raid ~= nil and raid.open == true)
 	state = "form"
 end
 
@@ -163,6 +167,7 @@ local function Submit()
 		id = draft.edit, title = form.name:GetText(), start = StartOf(draft.day, hour, minute), cap = draft.cap,
 		need = { t = Number(form.need.t), h = Number(form.need.h), d = Number(form.need.d) },
 		min = Number(form.min), minIlvl = Number(form.ilvl), note = form.note:GetText(),
+		open = form.open:GetChecked() and true or false,
 	})
 	if not ok then
 		Say(why, arg)
@@ -371,7 +376,16 @@ local function BuildForm()
 	form.note = UI.Input(form, sideW - 168, Codec.GROUP_NOTE)
 	form.note:SetPoint("TOPLEFT", 168, -280)
 
-	form.hint = UI.Label(form, 0, 314, L.RAIDS_FORM_HINT, "GameFontDisableSmall")
+	-- Состав принятым: по умолчанию его видит только автор.
+	form.open = CreateFrame("CheckButton", nil, form, "UICheckButtonTemplate")
+	form.open:SetSize(24, 24)
+	form.open:SetPoint("TOPLEFT", -4, -305)
+	form.openLabel = UI.FS(form, "GameFontHighlightSmall")
+	form.openLabel:SetPoint("LEFT", form.open, "RIGHT", 2, 0)
+	form.openLabel:SetText(L.RAIDS_FIELD_OPEN)
+	UI.TextTip(form.open, L.RAIDS_FIELD_OPEN, L.RAIDS_FIELD_OPEN_TIP)
+
+	form.hint = UI.Label(form, 0, 333, L.RAIDS_FORM_HINT, "GameFontDisableSmall")
 
 	-- Tab — по полям сверху вниз.
 	local order = Boxes()
@@ -449,13 +463,31 @@ local function Decided(ok, why, arg)
 	if not ok and why then Say(why, arg) end
 end
 
--- Все действия над игроком своего рейда в меню правого щелчка: те же, что кнопки строки, смена роли
--- принятого, приглашение в группу, снаряжение и шёпот.
+local function Role(role)
+	return L["GROUPS_ROLE_" .. role:upper() .. "_CAP"]
+end
+
+-- Меню значка роли у принятого: остальные роли, о неотмеченных самим игроком сказано.
+local function RoleMenu(b, it)
+	local id, items, marked = current, {}, {}
+	for _, role in ipairs(it.roles or {}) do marked[role] = true end
+	for _, role in ipairs(ns.Groups.ROLES) do
+		if role ~= it.as then
+			items[#items + 1] = {
+				text = marked[role] and Role(role) or L.RAIDS_ROLE_UNMARKED:format(Role(role)),
+				fn = function() Decided(Raids.SetRole(id, it.key, role)) end,
+			}
+		end
+	end
+	UI.Menu(b, L.RAIDS_ROLE_SET, items)
+end
+
+-- Все действия над игроком своего рейда в меню правого щелчка: те же, что кнопки строки, приглашение в
+-- группу, снаряжение и шёпот.
 local function PlayerMenu(r)
 	local it, id = r.it, current
 	local items = {}
 	local function Add(text, fn, off) items[#items + 1] = { text = text, fn = fn, off = off } end
-	local function Role(role) return L["GROUPS_ROLE_" .. role:upper() .. "_CAP"] end
 	if it.kind == "pending" then
 		for _, role in ipairs(it.roles or {}) do
 			Add(L.RAIDS_ACCEPT_AS:format(Role(role)), function() Decided(Raids.Accept(id, it.key, role)) end)
@@ -463,9 +495,9 @@ local function PlayerMenu(r)
 		Add(L.RAIDS_DECLINE, function() Raids.Decline(id, it.key) end)
 		Add(L.RAIDS_BAN, function() Raids.Ban(id, it.key) end)
 	elseif it.kind == "accepted" then
-		for _, role in ipairs(it.roles or {}) do
+		for _, role in ipairs(ns.Groups.ROLES) do
 			if role ~= it.as then
-				Add(L.RAIDS_MENU_ROLE:format(Role(role)), function() Decided(Raids.Accept(id, it.key, role)) end)
+				Add(L.RAIDS_MENU_ROLE:format(Role(role)), function() Decided(Raids.SetRole(id, it.key, role)) end)
 			end
 		end
 		Add(L.RAIDS_REMOVE, function() Raids.Decline(id, it.key) end)
@@ -516,6 +548,11 @@ local function PlayerRow(i)
 		b.tip = UI.TipText(L.RAIDS_ACCEPT_AS:format(L["GROUPS_ROLE_" .. role:upper() .. "_CAP"]), L.RAIDS_ACCEPT_TIP)
 		r.accept[role] = b
 	end
+	-- Роль принятого: щелчок — выбрать другую.
+	r.role = IconButton(r, nil, "role", function(self)
+		if r.it then RoleMenu(self, r.it) end
+	end)
+	r.role.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 	r.decline = IconButton(r, DECLINE_ICON, "decline", function()
 		if r.it then Raids.Decline(current, r.it.key) end
 	end)
@@ -563,6 +600,7 @@ local function RenderPlayer(r, it)
 	r.name:SetText(it.name)
 	r.info:SetText(it.info or "")
 	for _, b in pairs(r.accept) do b:Hide() end
+	r.role:Hide()
 	r.decline:Hide()
 	r.ban:Hide()
 	r.unban:Hide()
@@ -572,6 +610,11 @@ local function RenderPlayer(r, it)
 	end
 	if it.kind == "pending" or it.kind == "accepted" then
 		local accepted = it.kind == "accepted"
+		if accepted and it.as then
+			r.role.icon:SetTexture(Views.ROLE_ICON[it.as])
+			r.role.tip = UI.TipText(L.RAIDS_ROLE_SET, L.RAIDS_ROLE_SET_TIP:format(ns.Groups.RoleText({ [it.as] = 1 })))
+			buttons[#buttons + 1] = r.role
+		end
 		r.decline.tip = UI.TipText(accepted and L.RAIDS_REMOVE or L.RAIDS_DECLINE, accepted and L.RAIDS_REMOVE_TIP or L.RAIDS_DECLINE_TIP)
 		buttons[#buttons + 1] = r.decline
 		buttons[#buttons + 1] = r.ban
@@ -785,9 +828,42 @@ end
 ---------------------------------------------------------------------------
 -- Чужой рейд
 ---------------------------------------------------------------------------
+-- Строка состава: значок роли и имя. Щелчок — снаряжение, Shift — шёпот.
+local function ListRow(i)
+	local r = listRows[i]
+	if r then return r end
+	r = CreateFrame("Button", nil, card.listChild)
+	r:SetSize(sideW - 26, LIST_ROW_H)
+	r:SetPoint("TOPLEFT", 0, -(i - 1) * LIST_ROW_H)
+	local hl = r:CreateTexture(nil, "HIGHLIGHT")
+	hl:SetAllPoints()
+	hl:SetColorTexture(1, 1, 1, 0.07)
+	r.icon = r:CreateTexture(nil, "ARTWORK")
+	r.icon:SetSize(14, 14)
+	r.icon:SetPoint("LEFT", 2, 0)
+	r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	r.name = UI.FS(r, "GameFontHighlightSmall")
+	r.name:SetPoint("LEFT", 22, 0)
+	r.name:SetWidth(sideW - 26 - 24)
+	if r.name.SetWordWrap then r.name:SetWordWrap(false) end
+	r:SetScript("OnClick", function(self)
+		local it = self.it
+		if not it then return end
+		if UI.Shift() then
+			ns.SafeCall("raids: whisper", UI.Whisper, it.who)
+		else
+			ns.SafeCall("raids: inspect", UI.Inspect, { name = it.who, class = it.class })
+		end
+	end)
+	UI.Tip(r, nil)
+	listRows[i] = r
+	return r
+end
+
 -- Подробности: куда, когда, кто собирает (щелчок — снаряжение, Shift — шёпот), состав и кого ищут,
 -- требования, сохранение, примечание и моя запись — строками подряд, пустые места не занимают. Внизу —
--- мои роли (пока можно записаться), «Записаться» или «Выписаться», «Шепнуть» и «Закрыть».
+-- мои роли (пока можно записаться), «Записаться» или «Выписаться», «Шепнуть» и «Закрыть». У принятого на
+-- месте ролей и выше — состав с прокруткой, если автор его открыл.
 local function BuildCard()
 	card = CreateFrame("Frame", nil, frame)
 	card:SetAllPoints(frame)
@@ -826,9 +902,9 @@ local function BuildCard()
 		tt:AddLine(L.GROUPS_TIP_WHISPER, 0.5, 0.83, 0.76)
 	end)
 	card.lines = {}
-	for _, k in ipairs({ "size", "req", "save", "note", "signup", "why", "status" }) do
-		local font = (k == "note" or k == "why") and "GameFontDisableSmall" or k == "signup" and "GameFontNormalSmall"
-			or "GameFontHighlightSmall"
+	for _, k in ipairs({ "size", "req", "save", "note", "open", "signup", "why", "heard", "status", "listHeader", "listStatus" }) do
+		local font = (k == "note" or k == "open" or k == "why" or k == "heard" or k == "listStatus") and "GameFontDisableSmall"
+			or (k == "signup" or k == "listHeader") and "GameFontNormalSmall" or "GameFontHighlightSmall"
 		local fs = UI.FS(card, font)
 		fs:SetWidth(sideW)
 		card[k] = fs
@@ -837,6 +913,10 @@ local function BuildCard()
 	for _, fs in ipairs({ card.note, card.why, card.save }) do
 		if fs.SetMaxLines then fs:SetMaxLines(2) end
 	end
+	card.list = CreateFrame("ScrollFrame", nil, card, "UIPanelScrollFrameTemplate")
+	card.listChild = CreateFrame("Frame", nil, card.list)
+	card.listChild:SetSize(sideW - 26, 10)
+	card.list:SetScrollChild(card.listChild)
 	-- Мои роли: с ними уйдёт запись. Те же, что в «Моих ролях» на панели «Групп».
 	card.rolesLabel = UI.FS(card, "GameFontNormalSmall")
 	card.rolesLabel:SetPoint("BOTTOMLEFT", 0, 58)
@@ -864,6 +944,7 @@ local function BuildCard()
 end
 
 local function RenderCard()
+	Raids.WantRoster(cardKey)
 	local c = Views.RaidCard(cardKey)
 	if not c then return end
 	card.title:SetText(c.title)
@@ -886,9 +967,31 @@ local function RenderCard()
 	Line(card.req, c.req)
 	Line(card.save, c.save)
 	Line(card.note, c.note, 4)
+	Line(card.open, c.open, 4)
 	Line(card.signup, c.signup, 8)
 	Line(card.why, c.why)
+	Line(card.heard, c.heard)
 	Line(card.status, c.status, 8)
+	local list = c.list
+	Line(card.listHeader, list and list.header, 10)
+	Line(card.listStatus, list and list.status)
+	local people = list and list.people or {}
+	for i, it in ipairs(people) do
+		local r = ListRow(i)
+		r.it, r.tip = it, it.tip
+		r.name:SetText(it.name)
+		r.icon:SetShown(it.as ~= nil)
+		if it.as then r.icon:SetTexture(Views.ROLE_ICON[it.as]) end
+		r:Show()
+	end
+	for i = #people + 1, #listRows do listRows[i]:Hide() end
+	card.list:SetShown(#people > 0)
+	if #people > 0 then
+		card.list:ClearAllPoints()
+		card.list:SetPoint("TOPLEFT", 0, -(y + 2))
+		card.list:SetPoint("BOTTOMRIGHT", -24, 30)
+		card.listChild:SetHeight(#people * LIST_ROW_H)
+	end
 	local roles = c.action == "signup"
 	card.rolesLabel:SetShown(roles)
 	for _, chip in ipairs(card.roles) do chip:SetShown(roles) end
@@ -911,7 +1014,7 @@ function Pane.Build(parent, width, changed)
 	frame:Hide()
 	Pane.frames = {
 		frame = frame, form = form, view = view, card = card, headers = headerRows, players = playerRows, nones = noneRows,
-		tabs = tabs, width = sideW,
+		tabs = tabs, list = listRows, width = sideW,
 	}
 	return frame
 end
