@@ -720,6 +720,11 @@ local function Env(c)
 	env.debugprofilestop = function() return os.clock() * 1000 end
 	env.GetTime = function() return w.now end
 	env.GetServerTime = function() return SERVER0 + math.floor(w.now) + (c.clockSkew or 0) end
+	-- Часы сервера: час и минута в его поясе. w.realmZone — сдвиг от UTC в секундах, по умолчанию час.
+	env.GetGameTime = function()
+		local t = os.date("!*t", SERVER0 + math.floor(w.now) + (w.realmZone or 3600))
+		return t.hour, t.min
+	end
 	env.time = function(t)
 		if type(t) == "table" then return os.time(t) end
 		return env.GetServerTime()

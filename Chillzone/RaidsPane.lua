@@ -14,7 +14,8 @@
 -- Время сбора игрок задаёт по своим часам: день — в календаре на месяц (недели по строкам с понедельника,
 -- выбрать можно сегодня и ещё четыре недели вперёд, другой месяц — стрелками, как в календаре игры), часы и
 -- минуты — в полях; колесо мыши, стрелки у поля и стрелки вверх и вниз на клавиатуре меняют их. В рейд
--- уходит серверное время (time() от местной даты), каждый получатель показывает его по своим часам.
+-- уходит серверное время (time() от местной даты), каждый получатель показывает его по своим часам и
+-- рядом — по часам сервера (Views.RaidTimes); в форме оно же под полями, пока игрок набирает своё.
 -- «Кого ищем» — числа в полях: сколько всего каждой роли без автора; их сумма не больше мест без
 -- автора, счётчик рядом краснеет, если больше. Выбор числа мест подставляет обычный состав.
 --
@@ -121,6 +122,23 @@ local function RenderSeats()
 	end
 end
 
+-- Часы и минуты из полей; пустые минуты — 00. nil — такого времени нет.
+local function Clock()
+	local hour = tonumber(form.hour:GetText())
+	local text = form.minute:GetText()
+	local minute = tonumber(text ~= "" and text or "0")
+	if not hour or hour > 23 or not minute or minute > 59 then return nil end
+	return hour, minute
+end
+
+-- Под полями времени — тот же сбор по часам сервера.
+local function RenderServer()
+	if not draft then return end
+	local hour, minute = Clock()
+	local server = hour and Views.RaidServer(StartOf(draft.day, hour, minute))
+	form.server:SetText(server and L.RAIDS_SERVER:format(server) or "")
+end
+
 local function SetNeed(need)
 	for _, role in ipairs(ns.Groups.ROLES) do form.need[role]:SetText(tostring(need[role] or 0)) end
 	RenderSeats()
@@ -156,10 +174,8 @@ end
 
 local function Submit()
 	if not draft then return end
-	local hour = tonumber(form.hour:GetText())
-	local text = form.minute:GetText()
-	local minute = tonumber(text ~= "" and text or "0")
-	if not hour or hour > 23 or not minute or minute > 59 then
+	local hour, minute = Clock()
+	if not hour then
 		Say("time")
 		return
 	end
@@ -307,7 +323,7 @@ local function BuildForm()
 
 	UI.Label(form, RIGHT_X, 70, L.RAIDS_FIELD_TIME, "GameFontDisableSmall")
 	form.hour = UI.Input(form, 28, 2)
-	form.hour:SetPoint("TOPLEFT", RIGHT_X, -98)
+	form.hour:SetPoint("TOPLEFT", RIGHT_X, -84)
 	form.hour:SetTextInsets(6, 2, 0, 0)
 	Numeric(form.hour, 2)
 	Spinner(form.hour, 1, 24, HOUR_DEFAULT)
@@ -320,8 +336,12 @@ local function BuildForm()
 	form.minute:SetTextInsets(6, 2, 0, 0)
 	Numeric(form.minute, 2)
 	Spinner(form.minute, MINUTE_STEP, 60, 0)
-	UI.TextTip(form.hour, L.RAIDS_FIELD_TIME, L.RAIDS_FIELD_TIME_TIP)
-	UI.TextTip(form.minute, L.RAIDS_FIELD_TIME, L.RAIDS_FIELD_TIME_TIP)
+	form.server = UI.Label(form, RIGHT_X, 110, nil, "GameFontHighlightSmall")
+	if form.server.SetWordWrap then form.server:SetWordWrap(false) end
+	for _, box in ipairs({ form.hour, form.minute }) do
+		box:SetScript("OnTextChanged", RenderServer)
+		UI.TextTip(box, L.RAIDS_FIELD_TIME, L.RAIDS_FIELD_TIME_TIP)
+	end
 
 	-- Число мест: подставляет обычный состав для него. Два ряда по два.
 	UI.Label(form, RIGHT_X, 128, L.RAIDS_FIELD_CAP, "GameFontDisableSmall")
@@ -437,6 +457,7 @@ end
 local function RenderForm()
 	form.title:SetText(draft.edit and L.RAIDS_FORM_EDIT or L.RAIDS_FORM_NEW)
 	RenderDays()
+	RenderServer()
 	for _, chip in ipairs(form.caps) do UI.Mark(chip, chip.cap == draft.cap) end
 	RenderSeats()
 	form.submit:SetText(draft.edit and L.RAIDS_SAVE or L.RAIDS_SUBMIT)
@@ -740,7 +761,7 @@ local function RenderTabs()
 		t.label:SetText(Views.RaidTab(raid, w < TAB_FULL))
 		t.w = w
 		t:SetSize(w, 20)
-		t.tip = UI.TipText(raid.title, Views.RaidWhen(raid.start))
+		t.tip = UI.TipText(raid.title, Views.RaidTimes(raid.start))
 		UI.Mark(t, raid.id == current)
 		t:Show()
 		list[#list + 1] = t
@@ -766,7 +787,7 @@ local function RenderView(raid)
 	RenderTabs()
 	local id = raid.id
 	view.name:SetText(raid.title)
-	view.when:SetText("|cffffd100" .. Views.RaidWhen(raid.start) .. "|r, " .. Views.RaidIn(raid.start))
+	view.when:SetText(Views.RaidTimes(raid.start) .. ", " .. Views.RaidIn(raid.start))
 	local need = Views.GroupRoles(Raids.Left(id), true)
 	view.info:SetText(L.RAIDS_MINE_INFO:format(Raids.Size(id), raid.cap) .. (need ~= "" and ("  " .. need) or ""))
 	local lock = raid.lock

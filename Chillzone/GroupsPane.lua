@@ -408,6 +408,13 @@ local function Row(i)
 	return r
 end
 
+-- Строка под названием — до самих сведений справа внизу: они обычно уже своего столбца, а у рейда в ней
+-- время по двум часам и куда идут.
+local function FitSub(r)
+	local used = math.min(INFO_W, math.ceil(TextWidth(r.detail, r.detail:GetText() or "")))
+	r.sub:SetWidth(TextW() + INFO_W - used)
+end
+
 local function RenderList()
 	for key, chip in pairs(filters) do Mark(chip, (key == "all" and filter == nil) or key == filter) end
 	local only = Groups.Only()
@@ -435,6 +442,7 @@ local function RenderList()
 		if action then r.button:SetText(it.actionText) end
 		r.status:SetText((header or action) and "" or (it.status or ""))
 		r.detail:SetText(header and "" or (action and it.status or it.detail) or "")
+		FitSub(r)
 		r:Show()
 	end
 	for i = #items + 1, #rows do rows[i]:Hide() end
@@ -1162,7 +1170,7 @@ function Pane.Layout(width, height)
 	for _, r in ipairs(rows) do
 		r:SetWidth(listW)
 		r.name:SetWidth(textWidth)
-		r.sub:SetWidth(textWidth)
+		FitSub(r)
 	end
 	divider:ClearAllPoints()
 	divider:SetPoint("TOPLEFT", sideX - 8, -10)
