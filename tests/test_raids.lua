@@ -1116,6 +1116,24 @@ T.test("raids codec: запись, выписка и ответ автора", f
 	T.no(Codec.DecodeRaidReply("GD~1794412800~X"), "неизвестный ответ")
 end)
 
+T.test("raids codec: сверка записи — та же запись с полем Q", function()
+	local Codec = codec()
+	local roles = { t = 0, h = 1, d = 1 }
+	for _, ilvl in ipairs({ 0, 58 }) do
+		local plain = Codec.EncodeRaidSignup(1794412800, "abcDEF_-12", "Чиллзон Север", "DRUID", 60, roles, "", ilvl)
+		local ask = Codec.EncodeRaidSignup(1794412800, "abcDEF_-12", "Чиллзон Север", "DRUID", 60, roles, "", ilvl, true)
+		T.no(Codec.DecodeRaidSignup(plain).ask)
+		local a = Codec.DecodeRaidSignup(ask)
+		T.eq(a.ask, true)
+		T.eq(a.ilvl, ilvl > 0 and ilvl or nil)
+		T.same(a.roles, roles)
+		-- Автор 0.22.1 и старше читает её как заявку GA: лишнее поле не мешает.
+		T.same(Codec.DecodeGroupApply("GA" .. ask:sub(3)), Codec.DecodeGroupApply("GA" .. plain:sub(3)))
+	end
+	local quiet = Codec.EncodeRaidSignup(1794412800, "abcDEF_-12", "Чиллзон", nil, 60, roles, "", 0, true)
+	T.eq(Codec.DecodeRaidSignup(quiet).ask, true, "класс неизвестен")
+end)
+
 T.test("raids signup: запись ждёт решения, автор принимает ролью, места и роли у всех, выписка", function()
 	local w, c = Build()
 	local L, C = c.K.ns.L, c.K.ns.Config
@@ -1376,7 +1394,8 @@ T.test("raids signup: мест нет, отклонить, закрыть зап
 	T.eq(R.Size(id), 2, "принята из меню")
 	vera = Player(c.K, "Вера Верная")
 	vera:Click("RightButton")
-	T.same(Texts(), { L.RAIDS_REMOVE, L.RAIDS_BAN, L.MENU_INVITE, L.MENU_INSPECT, L.MENU_WHISPER }, "у принятой")
+	T.same(Texts(), { L.RAIDS_MENU_ROLE:format(L.GROUPS_ROLE_T_CAP), L.RAIDS_MENU_ROLE:format(L.GROUPS_ROLE_H_CAP),
+		L.RAIDS_REMOVE, L.RAIDS_BAN, L.MENU_INVITE, L.MENU_INSPECT, L.MENU_WHISPER }, "у принятой")
 	menu:Hide()
 	T.eq(R.Size(id), 2)
 	T.eq(rp.headers[2].text:GetText(), L.RAIDS_ROSTER_HEADER:format(2, 2))
@@ -1496,4 +1515,417 @@ T.test("raids signup: записи переживают /reload, «Позват�
 	K.party = { c.A, V }
 	T.eq(K.ns.Raids.CallSignups(id), 0)
 	for _, cl in ipairs({ K, V, c.A }) do NoErrors(cl, cl:Name()) end
+end)
+
+T.test("raids signup: решение, принятое без игрока, он узнаёт после входа", function()
+	local w, c = Build()
+	local L = c.K.ns.L
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K))
+	w:Run(30)
+	local key = Seen(c.V, c.K).key
+	for _, cl in ipairs({ c.V, c.B }) do
+		cl.ns.Groups.SetRole("h", true)
+		T.ok(cl.ns.Raids.SignUp(key))
+	end
+	w:Run(10)
+	T.eq(R.Waiting(), 2)
+	-- Оба вышли, автор решает без них: ответы сервер не доставит.
+	Away(w, c.V)
+	Away(w, c.B)
+	w:Run(5)
+	T.ok(R.Accept(id, Key(c.V), "h"))
+	T.ok(R.Decline(id, Key(c.B)))
+	w:Run(60)
+	local V, B = Back(w, c.V), Back(w, c.B)
+	T.eq(V.ns.Raids.MySignup(Seen(V, c.K)).state, "pending", "ещё не знает")
+	w:Run(V.ns.Config.RAIDS_LOGIN_DELAY + 90)
+	local s = V.ns.Raids.MySignup(Seen(V, c.K))
+	T.eq(s.state, "signed")
+	T.eq(s.as, "h")
+	T.eq(V:Saw(L.RAIDS_ACCEPTED:format("Карл Великий", "Огненные Недра", V.ns.Groups.RoleText({ h = 1 }))), 1)
+	T.eq(B.ns.Raids.MySignup(Seen(B, c.K)).state, "declined")
+	T.eq(B:Saw(L.RAIDS_DECLINED:format("Карл Великий", "Огненные Недра")), 1)
+	T.eq(#R.Signups(id), 1, "сверка отклонённого не записывает заново")
+	T.eq(c.K:Saw(L.RAIDS_SIGNUP:format("Огненные Недра", "Борис Быстрый", c.K.ns.Groups.RoleText({ h = 1 }))), 1)
+	for _, cl in ipairs({ c.K, V, B }) do NoErrors(cl, cl:Name()) end
+end)
+
+T.test("raids signup: запись доходит сама, даже если повтор рейда автора пропущен", function()
+	local w, c = Build()
+	local _, id = c.K.ns.Raids.Plan(Spec(c.K))
+	w:Run(30)
+	local key = Seen(c.V, c.K).key
+	Away(w, c.K)
+	w:Run(30)
+	c.V.ns.Groups.SetRole("d", true)
+	T.ok(c.V.ns.Raids.SignUp(key))
+	w:Run(10)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "queued")
+	-- Автор вернулся и повторил рейд, а Вера в это время в подземелье: игра держит шёпот аддонов.
+	c.V.lockdown = true
+	local K = Back(w, c.K)
+	w:Run(K.ns.Config.RAIDS_LOGIN_DELAY + 60)
+	T.eq(#K.ns.Raids.Signups(id), 0)
+	c.V.lockdown = false
+	w:Run(11 * 60)
+	T.eq(#K.ns.Raids.Signups(id), 1, "не дожидаясь следующего повтора рейда")
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, K)).state, "pending")
+	for _, cl in ipairs({ K, c.V }) do NoErrors(cl, cl:Name()) end
+end)
+
+T.test("raids signup: автор меняет роль принятого на любую, игрок узнаёт, повтор записи её не сбрасывает", function()
+	local w, c = Build()
+	local L, C = c.K.ns.L, c.K.ns.Config
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K, { cap = 10, need = { t = 2, h = 2, d = 5 } }))
+	w:Run(30)
+	local key = Seen(c.V, c.K).key
+	c.V.ns.Groups.SetRole("d", true)
+	T.ok(c.V.ns.Raids.SignUp(key))
+	w:Run(10)
+	local ok, why = R.SetRole(id, Key(c.V), "h")
+	T.no(ok, "ещё не принята")
+	T.eq(why, "gone")
+	T.ok(R.Accept(id, Key(c.V)))
+	w:Run(5)
+	T.same(R.Left(id), { t = 2, h = 2, d = 4 })
+	-- В строке принятой — значок её роли, щелчок открывает меню остальных ролей.
+	c.K.ns.UI.Toggle("groups")
+	c.K.ns.GroupsPane.frames.idle.raid:Click()
+	local vera = Player(c.K, "Вера Верная")
+	T.ok(vera.role:IsShown())
+	T.ok(Tip(c.K, vera.role):find(L.RAIDS_ROLE_SET, 1, true))
+	vera.role:Click()
+	local menu = c.K.ns.GroupsPane.Menu()
+	T.ok(menu:IsShown())
+	local texts = {}
+	for _, b in ipairs(menu.items) do
+		if b:IsShown() then texts[#texts + 1] = b.text:GetText() end
+	end
+	T.same(texts, { L.RAIDS_ROLE_UNMARKED:format(L.GROUPS_ROLE_T_CAP), L.RAIDS_ROLE_UNMARKED:format(L.GROUPS_ROLE_H_CAP) })
+	menu.items[2]:Click()
+	w:Run(5)
+	T.same(R.Left(id), { t = 2, h = 1, d = 5 }, "лекарей нужно меньше, бойцов снова пять")
+	T.eq(R.Size(id), 2)
+	local s = c.V.ns.Raids.MySignup(Seen(c.V, c.K))
+	T.eq(s.state, "signed")
+	T.eq(s.as, "h")
+	T.eq(c.V:Saw(L.RAIDS_ROLE_CHANGED:format("Карл Великий", "Огненные Недра", c.V.ns.Groups.RoleText({ h = 1 }))), 1)
+	w:Run(C.RAIDS_UPDATE_GAP + 10)
+	T.same(Seen(c.B, c.K).roles, { t = 2, h = 1, d = 5 }, "у остальных — правкой рейда")
+	-- Вера перезашла и сверяется: роль, которую она не отмечала, остаётся.
+	local V = w:Reload(c.V)
+	w:Run(C.RAIDS_LOGIN_DELAY + 40)
+	T.eq(#R.Signups(id, "accepted"), 1)
+	T.eq(V.ns.Raids.MySignup(Seen(V, c.K)).as, "h")
+	T.eq(V:Saw(L.RAIDS_ROLE_CHANGED:format("Карл Великий", "Огненные Недра", V.ns.Groups.RoleText({ h = 1 }))), 0, "повторно не пишем")
+	V.ns.UI.Toggle("groups")
+	local tip = Tip(V, RaidRow(V, c.K))
+	T.no(tip:find("RAIDS_TIP", 1, true), "ключа строки в подсказке нет")
+	T.ok(tip:find(L.RAIDS_TIP_HEARD:format(L.AGO_NOW), 1, true))
+	RaidRow(V, c.K):Click()
+	T.eq(V.ns.RaidsPane.frames.card.heard:GetText(), L.RAIDS_TIP_HEARD:format(L.AGO_NOW))
+	-- Выписалась: места за ней больше нет.
+	T.ok(V.ns.Raids.Leave(key))
+	w:Run(10)
+	T.eq(#R.Signups(id), 0)
+	for _, cl in ipairs({ c.K, V, c.B }) do NoErrors(cl, cl:Name()) end
+end)
+
+T.test("raids signup: «Обновить» сверяет записи и рассылает давно ушедший рейд, сверка не частит", function()
+	local w, c = Build()
+	local C = c.K.ns.Config
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K))
+	w:Run(30)
+	local key = Seen(c.V, c.K).key
+	c.V.ns.Groups.SetRole("d", true)
+	T.ok(c.V.ns.Raids.SignUp(key))
+	w:Run(10)
+	local function Sent(from, kind, since)
+		local n = 0
+		for _, m in ipairs(w.log) do
+			if m.t >= since and m.from == from:Name() and m.dist == "WHISPER" and m.msg:sub(1, 3) == kind .. "~" then n = n + 1 end
+		end
+		return n
+	end
+	local from = w.now
+	w:Run(60 * 60)
+	local asks = Sent(c.V, "GB", from)
+	T.ok(asks >= 5 and asks <= 9, "ждущая сверяется раз в десять минут: " .. asks)
+	T.eq(#R.Signups(id), 1)
+	-- Решение не дошло: ответ снят из очереди автора.
+	local send = c.K.ns.Comm.Send
+	c.K.ns.Comm.Send = function(dist, msg, opts)
+		if msg:sub(1, 3) == "GD~" then return false end
+		return send(dist, msg, opts)
+	end
+	T.ok(R.Accept(id, Key(c.V)))
+	c.K.ns.Comm.Send = send
+	w:Run(3)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "pending")
+	w:Run(C.RAIDS_SIGN_GAP)
+	T.ok(c.V.ns.Refresh.Run())
+	w:Run(10)
+	T.eq(c.V.ns.Raids.MySignup(Seen(c.V, c.K)).state, "signed", "«Обновить» у игрока узнаёт решение")
+	from = w.now
+	w:Run(60 * 60)
+	asks = Sent(c.V, "GB", from)
+	T.ok(asks >= 1 and asks <= 3, "принятая сверяется реже: " .. asks)
+	-- «Обновить» у автора рассылает рейд заново, если он ушёл давно.
+	local own = Mine(c.K)
+	w:Run(math.max(0, C.RAIDS_REFRESH_GAP + 1 - (c.K.ns.ServerTime() - own.sentAt)))
+	local sentAt = own.sentAt
+	T.ok(c.K.ns.Refresh.Run())
+	w:Run(10)
+	T.ok(own.sentAt > sentAt, "рейд ушёл заново")
+	sentAt = own.sentAt
+	w:Run(C.REFRESH_GAP + 5)
+	T.ok(c.K.ns.Refresh.Run())
+	w:Run(10)
+	T.eq(own.sentAt, sentAt, "второй раз подряд — нет")
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
+T.test("raids codec: флаг «состав видят принятые», просьба состава и страницы", function()
+	local Codec = codec()
+	-- Флаг — после сохранения; без него пакет прежний.
+	for _, lock in ipairs({ false, { instance = 409, id = 123456, progress = 3, total = 10 } }) do
+		local r = raid()
+		r.lock = lock or nil
+		local plain = Codec.EncodeRaid(r)
+		r.open = true
+		local open = Codec.EncodeRaid(r)
+		T.eq(Codec.DecodeRaid(plain).open, nil)
+		T.eq(plain:find("~L", 1, true), nil)
+		local got = Codec.DecodeRaid(open)
+		T.eq(got.open, true)
+		T.eq(got.note, r.note)
+		T.eq(got.lock and got.lock.id, lock and lock.id or nil)
+		T.eq(Codec.DecodeRaid(open .. "X~9").open, true, "новые флаги и поля не мешают")
+		r.title, r.note = ("Щ"):rep(32), ("Ж"):rep(50)
+		local long = Codec.EncodeRaid(r)
+		T.ok(#long <= 255, #long)
+		T.eq(Codec.DecodeRaid(long).open, true, "примечание укорочено, флаг цел")
+	end
+	-- Просьба.
+	local id, hash = Codec.DecodeRaidListQuery(Codec.EncodeRaidListQuery(1794412800))
+	T.eq(id, 1794412800)
+	T.eq(hash, "0")
+	T.eq(select(2, Codec.DecodeRaidListQuery(Codec.EncodeRaidListQuery(1794412800, "1a2b"))), "1a2b")
+	T.no(Codec.DecodeRaidListQuery("GL~x~0"))
+	-- Полный рейд с длинными именами — несколько страниц, все читаются обратно.
+	local people = {}
+	for i = 1, 39 do
+		people[i] = { name = ("Александрина%d Преображенская"):format(i), class = i % 2 == 0 and "MAGE" or nil, as = i < 3 and "t" or "d" }
+	end
+	local pages, full = Codec.EncodeRaidList(1794412800, people)
+	T.ok(#pages > 1 and #pages <= Codec.RAID_LIST_MAX_PAGES, #pages)
+	local n = 0
+	for i, page in ipairs(pages) do
+		T.ok(#page <= Codec.RAID_LIST_PAGE)
+		local p = Codec.DecodeRaidList(page)
+		T.eq(p.id, 1794412800)
+		T.eq(p.hash, full)
+		T.eq(p.i, i)
+		T.eq(p.n, #pages)
+		for _, m in ipairs(p.people) do
+			n = n + 1
+			T.same(m, people[n])
+		end
+	end
+	T.eq(n, 39)
+	people[1].as = "h"
+	T.ok(select(2, Codec.EncodeRaidList(1794412800, people)) ~= full, "сменилась роль — другой hash")
+	local same = Codec.DecodeRaidList(Codec.EncodeRaidListSame(1794412800, full))
+	T.eq(same.n, 0)
+	T.eq(same.hash, full)
+	local none = Codec.EncodeRaidList(1794412800, {})
+	T.eq(#none, 1)
+	T.same(Codec.DecodeRaidList(none[1]).people, {})
+	T.no(Codec.DecodeRaidList("GP~1794412800~1~2~1~Вера:DR:h"), "страница за концом")
+	T.no(Codec.DecodeRaidList("GP~1794412800~1~1~1~Вера:DR:x"), "неизвестная роль")
+end)
+
+T.test("raids list: состав видят только принятые, если автор его открыл", function()
+	local w, c = Build()
+	local L, C = c.K.ns.L, c.K.ns.Config
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K))
+	w:Run(30)
+	local key = Seen(c.V, c.K).key
+	T.eq(Seen(c.V, c.K).open, nil, "по умолчанию закрыт")
+	for _, cl in ipairs({ c.V, c.B, c.R }) do
+		cl.ns.Groups.SetRole("h", true)
+		T.ok(cl.ns.Raids.SignUp(key))
+	end
+	w:Run(10)
+	T.ok(R.Accept(id, Key(c.V), "h"))
+	T.ok(R.Accept(id, Key(c.R), "h"))
+	w:Run(30)
+	-- Игроки: сколько пакетов вида kind ушло от from после since и кому.
+	local function Sent(from, kind, since)
+		local n, to = 0, {}
+		for _, m in ipairs(w.log) do
+			if m.t >= since and m.from == from:Name() and m.msg:sub(1, 3) == kind .. "~" then
+				T.eq(m.dist, "WHISPER", kind .. " — только шёпотом")
+				n = n + 1
+				to[c.K.ns.Util.Key(m.target)] = true
+			end
+		end
+		return n, to
+	end
+	local function Card(cl)
+		cl.ns.UI.Toggle("groups")
+		RaidRow(cl, c.K):Click()
+		return cl.ns.RaidsPane.frames.card
+	end
+	local function Names(cl)
+		local out = {}
+		for _, r in ipairs(cl.ns.RaidsPane.frames.list) do
+			if r:IsShown() then out[#out + 1] = r.it.who end
+		end
+		return out
+	end
+	local cards = { V = Card(c.V), B = Card(c.B) }
+	w:Run(40)
+	T.eq(c.V.ns.Raids.Roster(key), nil, "закрыт: принятой не виден")
+	T.no(cards.V.listHeader:IsShown())
+	T.no(cards.V.open:IsShown())
+	T.eq(Sent(c.V, "GL", 0), 0, "и не спрашивается")
+
+	-- Автор открывает состав галочкой в форме.
+	c.K.ns.UI.Toggle("groups")
+	c.K.ns.GroupsPane.frames.idle.raid:Click()
+	local rp = c.K.ns.RaidsPane.frames
+	T.ok(Tip(c.K, rp.headers[2]):find(L.RAIDS_ROSTER_TIP_CLOSED, 1, true))
+	rp.view.edit:Click()
+	T.no(rp.form.open:GetChecked())
+	rp.form.open:SetChecked(true)
+	rp.form.submit:Click()
+	T.eq(Mine(c.K).open, true)
+	T.ok(Tip(c.K, rp.headers[2]):find(L.RAIDS_ROSTER_TIP_OPEN, 1, true))
+	rp.view.edit:Click()
+	T.ok(rp.form.open:GetChecked(), "правка помнит галочку")
+	rp.form.cancel:Click()
+	w:Run(C.RAIDS_UPDATE_GAP + 40)
+	T.eq(Seen(c.V, c.K).open, true)
+	T.same(Names(c.V), { "Карл Великий", "Вера Верная", "Рядовой Простой" })
+	T.eq(cards.V.listHeader:GetText(), L.RAIDS_ROSTER_HEADER:format(3, 40))
+	T.no(cards.V.open:IsShown())
+	local row = c.V.ns.RaidsPane.frames.list
+	T.no(row[1].icon:IsShown(), "роли автора не знаем")
+	T.ok(row[2].icon:IsShown())
+	T.ok(row[2].name:GetText():find(L.RAIDS_LIST_YOU, 1, true))
+	T.ok(Tip(c.V, row[3]):find("Рядовой", 1, true))
+	-- Ждущий решения знает, что состав виден принятым, но сам его не видит и ответа не получает.
+	T.eq(c.B.ns.Raids.Roster(key), nil)
+	T.eq(cards.B.open:GetText(), L.RAIDS_LIST_NOTE)
+	T.same(Names(c.B), {})
+	local from = w.now
+	T.ok(c.B.ns.Comm.Send("WHISPER", c.B.ns.Codec.EncodeRaidListQuery(id), { target = c.K:Name() }))
+	w:Run(15)
+	local _, to = Sent(c.K, "GP", 0)
+	T.same(to, { [Key(c.V)] = true }, "состав ушёл только принятой, смотревшей рейд")
+	T.eq((Sent(c.K, "GP", from)), 0)
+
+	-- Приняли ждущего: состав обновился у обоих.
+	T.ok(R.Accept(id, Key(c.B), "h"))
+	w:Run(C.RAIDS_UPDATE_GAP + 40)
+	T.same(Names(c.V), { "Карл Великий", "Борис Быстрый", "Вера Верная", "Рядовой Простой" })
+	T.same(Names(c.B), Names(c.V))
+	-- Состав не менялся: просьба раз в RAIDS_LIST_REFRESH и короткий ответ.
+	from = w.now
+	c.V.ns.UI.Toggle() -- закрыла окно
+	for _ = 1, 20 do
+		c.B.ns.GroupsPane.Render()
+		w:Run(30)
+	end
+	T.eq((Sent(c.V, "GL", from)), 0, "вкладка закрыта — просьб нет")
+	local asks = Sent(c.B, "GL", from)
+	T.ok(asks >= 3 and asks <= 6, "просьб за десять минут: " .. asks)
+	for _, m in ipairs(w.log) do
+		if m.t >= from and m.msg:sub(1, 3) == "GP~" then T.ok(m.msg:find("~0~0~$"), m.msg) end
+	end
+
+	-- Убранный из состава больше его не видит.
+	T.ok(R.Decline(id, Key(c.B)))
+	w:Run(5)
+	T.eq(c.B.ns.Raids.Roster(key), nil)
+	T.eq(c.B.ns.char.raids.signed[key].list, nil, "и у себя не хранит")
+	T.same(Names(c.B), {})
+	T.no(cards.B.list:IsShown())
+
+	-- После /reload состав на месте, автор вышел — виден прежний.
+	local V = w:Reload(c.V)
+	Away(w, c.K)
+	w:Run(C.RAIDS_LOGIN_DELAY + 10)
+	V.ns.UI.Toggle("groups")
+	RaidRow(V, c.K):Click()
+	w:Run(C.RAIDS_LIST_WAIT + 10)
+	V.ns.GroupsPane.Render()
+	T.eq(#V.ns.Raids.Roster(key).people, 3)
+	T.ok(V.ns.RaidsPane.frames.card.listStatus:GetText():find(L.RAIDS_LIST_OFFLINE, 1, true))
+	local K = Back(w, c.K)
+	w:Run(C.RAIDS_LOGIN_DELAY + 120)
+	V.ns.GroupsPane.Render()
+	w:Run(20)
+	T.eq(#V.ns.Raids.Roster(key).people, 2, "автор вернулся — состав свежий")
+
+	-- Автор закрыл состав: у принятых он пропал.
+	T.ok(K.ns.Raids.Plan(Spec(K, { id = id, start = Mine(K).start })))
+	w:Run(C.RAIDS_UPDATE_GAP + 40)
+	T.eq(V.ns.Raids.Roster(key), nil)
+	T.eq(V.ns.char.raids.signed[key].list, nil)
+	T.no(V.ns.RaidsPane.frames.card.listHeader:IsShown())
+	for _, cl in ipairs({ K, V, c.B, c.R, c.A }) do NoErrors(cl, cl:Name()) end
+end)
+
+T.test("raids list: большой состав приходит страницами, молчание автора видно и переспрашивается", function()
+	local w, c = Build()
+	local L, C = c.K.ns.L, c.K.ns.Config
+	local R = c.K.ns.Raids
+	local _, id = R.Plan(Spec(c.K, { open = true }))
+	w:Run(30)
+	local key = Seen(c.V, c.K).key
+	T.eq(Seen(c.V, c.K).open, true)
+	c.V.ns.Groups.SetRole("h", true)
+	T.ok(c.V.ns.Raids.SignUp(key))
+	w:Run(10)
+	T.ok(R.Accept(id, Key(c.V), "h"))
+	local signups = Mine(c.K).signups
+	for i = 1, 38 do
+		local name = ("Александрина%d Преображенская"):format(i)
+		signups[#signups + 1] = {
+			key = c.K.ns.Util.Key(name), name = name, class = "MAGE", level = 60, roles = { t = 0, h = 0, d = 1 }, at = w.now,
+			state = "accepted", as = "d", guild = "Чиллзон",
+		}
+	end
+	w:Run(5)
+	-- Ответы автора теряются.
+	local send = c.K.ns.Comm.Send
+	c.K.ns.Comm.Send = function(dist, msg, opts)
+		if msg:sub(1, 3) == "GP~" then return true end
+		return send(dist, msg, opts)
+	end
+	c.V.ns.UI.Toggle("groups")
+	RaidRow(c.V, c.K):Click()
+	local card = c.V.ns.RaidsPane.frames.card
+	T.eq(card.listStatus:GetText(), L.RAIDS_LIST_WAIT)
+	T.no(card.list:IsShown())
+	w:Run(C.RAIDS_LIST_WAIT + 5)
+	T.eq(card.listStatus:GetText(), L.RAIDS_LIST_SILENT)
+	c.K.ns.Comm.Send = send
+	c.K = w:Reload(c.K) -- недоставленная отдача забыта
+	w:Run(C.RAIDS_LIST_RETRY)
+	c.V.ns.GroupsPane.Render()
+	w:Run(30)
+	T.eq(#c.V.ns.Raids.Roster(key).people, 39)
+	T.ok(card.list:IsShown())
+	T.eq(card.listHeader:GetText(), L.RAIDS_ROSTER_HEADER:format(40, 40))
+	local shown = 0
+	for _, r in ipairs(c.V.ns.RaidsPane.frames.list) do shown = shown + (r:IsShown() and 1 or 0) end
+	T.eq(shown, 40)
+	for _, cl in ipairs({ c.K, c.V }) do NoErrors(cl, cl:Name()) end
 end)

@@ -52,7 +52,7 @@
 --         предметов, после 0.20.1, прежние версии его не читают) · GW~id (отзыв) · GR~id~A|I|D
 --         (ответ: записан, приглашён, отказ; A — после 0.15.1) — шёпотом напрямую, без реле.
 -- Расписание рейдов (Raids.lua, после 0.20.1):
---         G2~R~id~guild~class~level~start~size~cap~t.h.d~min~imin~title~note[~lock] ·
+--         G2~R~id~guild~class~level~start~size~cap~t.h.d~min~imin~title~note[~lock[~flags]] ·
 --         G2~X~id~guild (рейд отменён)
 --           id     серверное время, когда рейд запланирован: номер рейда у автора (их у него
 --                  до трёх), по нему запись находит рейд
@@ -64,6 +64,8 @@
 --           lock   сохранение автора в этом рейде: инстанс:номер:убито:всего (номер инстанса и
 --                  номер сохранения игры), пусто — сохранения нет. Номер игроку не показывается:
 --                  по нему клиент видит, в этом ли рейде он сам сохранён.
+--           flags  после 0.22.1: L — состав рейда видят принятые (GL). Нет флагов — нет и поля.
+--                  Прежние версии его не читают.
 --         Идёт, как карточка мастера, только в конверте строки чата M1~A~guild~G2~..., подписанном
 --         как M1: S1 по GUILD своей гильдии и через реле (режим P). Реле, репортёры и чат 0.20.1 и
 --         старше пересылают его и молча отбрасывают. Подписать рейд может только глава, офицер или
@@ -73,6 +75,9 @@
 --         GB~id~fp~guild~class~level~t.h.d~note[~ilvl] (запись в рейд заранее, поля — как у GA) ·
 --         GC~id (выписаться) · GD~id~W|A|D|B|F[~role] (ответ автора: ждёт решения, принят ролью
 --         role — t, h или d, отклонена, запись закрыта, мест нет) — шёпотом напрямую, без реле.
+--         GL~id~hash (после 0.22.1: принятый просит состав рейда с флагом L; hash — состава, который у
+--         него уже есть, 0 — нет) · GP~id~hash~i~n~Имя:класс:роль,... (страницы состава без автора;
+--         0~0 и пусто — состав с этим hash не изменился) — шёпотом напрямую, без реле.
 --         Автора нет в игре — запись ждёт у игрока следующего повтора рейда.
 -- Осмотр (Inspect.lua, после 0.20.1; прежние версии их не знают): шёпотом напрямую, без реле.
 --         EQ~fp                       просьба показать надетое; fp — отпечаток сертификата просящего
@@ -926,7 +931,7 @@ function Codec.DecodeRaidLock(s)
 end
 
 -- r: { mode, id, guild, class, level, start, size, cap, roles = { t, h, d }, min, minIlvl, title, note,
--- lock }. nil — нет номера, начала, гильдии или (у рейда) названия. Примечание укорачивается, чтобы
+-- lock, open }. open — состав видят принятые. nil — нет номера, начала, гильдии или (у рейда) названия. Примечание укорачивается, чтобы
 -- всё уместилось в 255 байт.
 function Codec.EncodeRaid(r)
 	local guild = clean(r.guild)
@@ -941,13 +946,13 @@ function Codec.EncodeRaid(r)
 		start, bounded(r.size, 1, Codec.GROUP_CAP), bounded(r.cap, 2, Codec.GROUP_CAP), encRoles(r.roles),
 		bounded(r.min, 0, 255), ilvlOf(r.minIlvl))
 	local lock = Codec.EncodeRaidLock(r.lock)
-	local tail = lock ~= "" and ("~" .. lock) or ""
+	local tail = r.open and ("~" .. lock .. "~L") or lock ~= "" and ("~" .. lock) or ""
 	local note = Codec.GroupText(r.note, math.min(Codec.GROUP_NOTE, 255 - #head - #title - 1 - #tail))
 	return head .. title .. "~" .. note .. tail
 end
 
--- Таблица как у EncodeRaid или nil. Испорченное сохранение отбрасывается, рейд остаётся; поля после
--- сохранения не мешают: их добавят следующие версии.
+-- Таблица как у EncodeRaid или nil. Испорченное сохранение отбрасывается, рейд остаётся; незнакомые
+-- флаги и поля после них не мешают: их добавят следующие версии.
 function Codec.DecodeRaid(s)
 	if type(s) ~= "string" or #s > 255 then return nil end
 	local mode, rawId, rest = s:match("^G2~([RX])~(%d+)~(.+)$")
@@ -965,11 +970,13 @@ function Codec.DecodeRaid(s)
 	title = Codec.GroupText(title, Codec.GROUP_TITLE)
 	if not start or title == "" then return nil end
 	local minIlvl = ilvlOf(imin)
+	local lock, flags = rest:match("^~([^~]*)~?([^~]*)", after)
 	return {
 		mode = "R", id = id, guild = guild, class = classFile(class), level = bounded(level, 0, 255), start = start,
 		size = bounded(size, 1, Codec.GROUP_CAP), cap = bounded(cap, 2, Codec.GROUP_CAP), roles = decRoles(t, h, d),
 		min = bounded(min, 0, 255), minIlvl = minIlvl > 0 and minIlvl or nil, title = title,
-		note = Codec.GroupText(note, Codec.GROUP_NOTE), lock = Codec.DecodeRaidLock(rest:match("^~([^~]*)", after)),
+		note = Codec.GroupText(note, Codec.GROUP_NOTE), lock = Codec.DecodeRaidLock(lock),
+		open = flags ~= nil and flags:find("L", 1, true) ~= nil or nil,
 	}
 end
 
@@ -988,14 +995,20 @@ function Codec.UnwrapRaid(s)
 	return msg, guild
 end
 
--- Запись в рейд заранее: шёпотом автору рейда, поля — как у заявки в группу (GA).
-function Codec.EncodeRaidSignup(id, fp, guild, class, level, roles, note, ilvl)
-	return "GB" .. Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note, ilvl):sub(3)
+-- Запись в рейд заранее: шёпотом автору рейда, поля — как у заявки в группу (GA). ask — сверка: автор
+-- уже отвечал на эту запись, и игрок спрашивает, что с ней теперь. У сверки после ilvl (0 — неизвестен)
+-- стоит поле Q. Автор 0.22.1 и старше его не читает и отвечает на сверку как на повтор записи.
+function Codec.EncodeRaidSignup(id, fp, guild, class, level, roles, note, ilvl, ask)
+	local s = "GB" .. Codec.EncodeGroupApply(id, fp, guild, class, level, roles, note, ilvl):sub(3)
+	if not ask then return s end
+	return s .. (ilvlOf(ilvl) > 0 and "" or "~0") .. "~Q"
 end
 
 function Codec.DecodeRaidSignup(s)
 	if type(s) ~= "string" or s:sub(1, 3) ~= "GB~" then return nil end
-	return Codec.DecodeGroupApply("GA" .. s:sub(3))
+	local a = Codec.DecodeGroupApply("GA" .. s:sub(3))
+	if a and s:find("^GB~" .. ("[^~]*~"):rep(8) .. "Q") then a.ask = true end
+	return a
 end
 
 function Codec.EncodeRaidLeave(id)
@@ -1020,6 +1033,72 @@ function Codec.DecodeRaidReply(s)
 	if not id then return nil end
 	local role = answer == "A" and rest:match("^~([thd])") or nil
 	return id, answer, role
+end
+
+-- Состав рейда для принятых. people: { name, class, as } без автора; as — "t", "h" или "d".
+Codec.RAID_LIST_PAGE = Codec.CHUNK * 4
+Codec.RAID_LIST_MAX_PAGES = 9
+
+-- Просьба принятого: hash — состава, который у него уже есть (nil — нет).
+function Codec.EncodeRaidListQuery(id, hash)
+	return ("GL~%d~%s"):format(id, hash or "0")
+end
+
+-- Номер рейда и hash ("0" — состава у спросившего нет) или nil.
+function Codec.DecodeRaidListQuery(s)
+	local rawId, hash = (type(s) == "string" and s or ""):match("^GL~(%d+)~([0-9a-z]+)")
+	local id = groupId(rawId)
+	if not id then return nil end
+	return id, hash
+end
+
+-- Страницы состава и его hash. Пустой состав — одна пустая страница.
+function Codec.EncodeRaidList(id, people)
+	local entries = {}
+	for _, p in ipairs(people or {}) do
+		local name = clean(p.name)
+		if name ~= "" and #entries < Codec.GROUP_CAP then
+			entries[#entries + 1] = ("%s:%s:%s"):format(name, classCode(p.class), p.as or "d")
+		end
+	end
+	local hash = Codec.Base36(ns.Util.Hash(concat(entries, ","))) or "1"
+	if hash == "0" then hash = "1" end -- 0 в просьбе — «состава нет»
+	local head = ("GP~%d~%s~"):format(id, hash)
+	local room = Codec.RAID_LIST_PAGE - #head - #"9~9~"
+	local bodies, current, size = {}, {}, 0
+	for _, entry in ipairs(entries) do
+		if #current > 0 and size + #entry + 1 > room then
+			bodies[#bodies + 1], current, size = concat(current, ","), {}, 0
+		end
+		current[#current + 1], size = entry, size + #entry + 1
+	end
+	bodies[#bodies + 1] = concat(current, ",")
+	local n, out = math.min(#bodies, Codec.RAID_LIST_MAX_PAGES), {}
+	for i = 1, n do out[i] = head .. i .. "~" .. n .. "~" .. bodies[i] end
+	return out, hash
+end
+
+-- Состав с этим hash не изменился: одна короткая страница вместо всего списка.
+function Codec.EncodeRaidListSame(id, hash)
+	return ("GP~%d~%s~0~0~"):format(id, hash)
+end
+
+-- { id, hash, i, n, people } или nil; n = 0 — состав не изменился.
+function Codec.DecodeRaidList(s)
+	if type(s) ~= "string" or #s > Codec.RAID_LIST_PAGE then return nil end
+	local rawId, hash, i, n, body = s:match("^GP~(%d+)~([0-9a-z]+)~(%d)~(%d)~([^~]*)")
+	local id = groupId(rawId)
+	if not id or #hash > 8 then return nil end
+	i, n = tonumber(i), tonumber(n)
+	if n == 0 then return { id = id, hash = hash, i = 0, n = 0, people = {} } end
+	if i < 1 or i > n then return nil end
+	local out = {}
+	for entry in body:gmatch("[^,]+") do
+		local name, code, as = entry:match("^([^:|]+):(%u*):([thd])")
+		if not name or #name > 64 or #out >= Codec.GROUP_CAP then return nil end
+		out[#out + 1] = { name = name, class = classFile(code), as = as }
+	end
+	return { id = id, hash = hash, i = i, n = n, people = out }
 end
 
 ---------------------------------------------------------------------------
