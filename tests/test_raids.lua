@@ -1025,6 +1025,97 @@ T.test("raids pane: календарь на месяц, колесо и стре
 	NoErrors(c.K, "Карл")
 end)
 
+T.test("raids pane: время сбора по часам игрока и по часам сервера", function()
+	local w, c = Build()
+	local L, V = c.K.ns.L, c.K.ns.Views
+	-- Завтра в 00:30 по часам этого компьютера и его сдвиг от UTC.
+	local now = c.K.ns.ServerTime()
+	local t = os.date("*t", now)
+	local start = os.time({ year = t.year, month = t.month, day = t.day + 1, hour = 0, min = 30, sec = 0 })
+	local utc = os.date("!*t", start)
+	utc.isdst = os.date("*t", start).isdst
+	local here = start - os.time(utc)
+	-- Сервер в нашем поясе, на час впереди и на полчаса впереди.
+	w.realmZone = here
+	T.eq(V.RaidServer(start), "00:30")
+	T.ok(V.RaidTimes(start):find(V.RaidWhen(start), 1, true))
+	T.ok(V.RaidTimes(start):find("(" .. L.RAIDS_SERVER:format("00:30") .. ")", 1, true))
+	w.realmZone = here + 3600
+	T.eq(V.RaidServer(start), "01:30")
+	w.realmZone = here + 1800
+	T.eq(V.RaidServer(start), "01:00")
+	-- На час позади там ещё вчера: рядом со временем — день недели.
+	w.realmZone = here - 3600
+	local eve = L.RAIDS_WEEKDAY[os.date("*t", start - 3600).wday] .. " 23:30"
+	T.eq(V.RaidServer(start), eve)
+	-- Минута на часах сервера меняется не вместе с нашей: ответ тот же.
+	local game = c.K.env.GetGameTime
+	for _, lag in ipairs({ -1, 1 }) do
+		c.K.env.GetGameTime = function()
+			local hour, minute = game()
+			local at = (hour * 60 + minute + lag) % 1440
+			return math.floor(at / 60), at % 60
+		end
+		T.eq(V.RaidServer(start), eve, "минута " .. lag)
+	end
+	-- Игра времени не назвала: только своё.
+	c.K.env.GetGameTime = function() end
+	T.eq(V.RaidServer(start), nil)
+	T.no(V.RaidTimes(start):find("(", 1, true))
+	c.K.env.GetGameTime = nil
+	T.eq(V.RaidServer(start), nil)
+	c.K.env.GetGameTime = game
+
+	-- В форме серверное время под полями и меняется вместе с ними и с днём.
+	c.K.ns.UI.Toggle("groups")
+	local f, rp = c.K.ns.GroupsPane.frames, c.K.ns.RaidsPane.frames
+	f.idle.raid:Click()
+	local form = rp.form
+	Day(rp, 1):Click()
+	Type(form.hour, "00")
+	Type(form.minute, "30")
+	T.eq(form.server:GetText(), L.RAIDS_SERVER:format(eve))
+	Type(form.hour, "01")
+	T.eq(form.server:GetText(), L.RAIDS_SERVER:format("00:30"), "меняется сразу")
+	Type(form.hour, "25")
+	T.eq(form.server:GetText(), "", "такого времени нет")
+	Type(form.hour, "")
+	T.eq(form.server:GetText(), "")
+	Type(form.hour, "00")
+	Day(rp, 2):Click()
+	T.eq(form.server:GetText(), L.RAIDS_SERVER:format(L.RAIDS_WEEKDAY[os.date("*t", start + 86400 - 3600).wday] .. " 23:30"))
+	Day(rp, 1):Click()
+	form.name:SetText("Логово Ониксии")
+	form.submit:Click()
+	local mine = Mine(c.K)
+	T.eq(mine.start, start)
+	-- Свой рейд, его вкладка, доска, подсказка и подробности — с обоими временами.
+	local both = V.RaidTimes(start)
+	T.ok(both:find(eve, 1, true))
+	T.ok(rp.view.when:GetText():find(both, 1, true))
+	T.ok(Tip(c.K, rp.tabs[1]):find(both, 1, true))
+	w:Run(30)
+	c.V.ns.UI.Toggle("groups")
+	local row = RaidRow(c.V, c.K)
+	T.ok(row, "рейд на доске у Веры")
+	T.ok(row.sub:GetText():find(both, 1, true))
+	T.ok(Tip(c.V, row):find(L.RAIDS_TIP_SERVER:format(eve), 1, true))
+	-- Короткие сведения справа отдают место строке с временем и названием, длинные — не больше столбца.
+	local width
+	row.sub.SetWidth = function(_, n) width = n end
+	local function SubWidth(detail)
+		row.detail.GetStringWidth = function() return detail end
+		c.V.ns.GroupsPane.Render()
+		return width
+	end
+	local narrow = SubWidth(500)
+	T.eq(SubWidth(112), narrow)
+	T.eq(SubWidth(40), narrow + 72)
+	row:Click()
+	T.ok(c.V.ns.RaidsPane.frames.card.when:GetText():find(both, 1, true))
+	for name, cl in pairs(c) do NoErrors(cl, name) end
+end)
+
 T.test("raids pane: сохранение в чужом рейде, прошлый состав и «Позвать в сети»", function()
 	local w, c = Build()
 	local L = c.K.ns.L

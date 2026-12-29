@@ -103,6 +103,7 @@ read_globals = {
 	"RequestRaidInfo",
 	"GetBuildInfo",
 	"GetServerTime",
+	"GetGameTime",
 	"GetTime",
 	"GetTimePreciseSec",
 	"debugprofilestop",

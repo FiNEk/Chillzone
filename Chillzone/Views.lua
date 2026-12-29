@@ -856,6 +856,35 @@ function Views.RaidWhen(start)
 	return L.RAIDS_WHEN:format(day, t.hour, t.min)
 end
 
+-- Часы сервера относительно UTC в секундах; nil — игра их не назвала. Она говорит только час и минуту на
+-- них (GetGameTime), и минута меняется не вместе с нашей, поэтому разница округлена до 15 минут. Сдвиг —
+-- сегодняшний: если до сбора сервер переведёт часы на летнее или зимнее время, выйдет на час мимо.
+local function RealmOffset()
+	if not GetGameTime then return nil end
+	local hour, minute = GetGameTime()
+	if type(hour) ~= "number" or type(minute) ~= "number" then return nil end
+	local diff = (hour * 60 + minute - math.floor(ns.ServerTime() / 60)) % 1440
+	if diff > 720 then diff = diff - 1440 end
+	return math.floor(diff / 15 + 0.5) * 900
+end
+
+-- То же время по часам сервера: «18:00», а если там другой день — «Сб 23:00». nil — его не узнать.
+function Views.RaidServer(start)
+	local offset = RealmOffset()
+	if not offset then return nil end
+	local t = date("!*t", start + offset)
+	local clock = L.RAIDS_CLOCK:format(t.hour, t.min)
+	if t.day == date("*t", start).day then return clock end
+	return L.RAIDS_WEEKDAY[t.wday] .. " " .. clock
+end
+
+-- Когда сбор по часам игрока и рядом по часам сервера: «Завтра, 20:00 (сервер 18:00)».
+function Views.RaidTimes(start)
+	local server = Views.RaidServer(start)
+	return GOLD .. Views.RaidWhen(start) .. "|r"
+		.. (server and (GREY .. " (" .. L.RAIDS_SERVER:format(server) .. ")|r") or "")
+end
+
 -- Сколько до сбора: «через 40 мин», «через 3 ч», «через 2 дн.»; сбор прошёл — «идёт».
 function Views.RaidIn(start)
 	local left = start - ns.ServerTime()
@@ -917,6 +946,8 @@ local function RaidTip(e, own)
 		tt:AddLine(" ")
 		tt:AddLine(e.title, 1, 1, 1, true)
 		tt:AddLine(L.RAIDS_TIP_WHEN:format(Views.RaidWhen(e.start), Views.RaidIn(e.start)), 1, 0.82, 0)
+		local server = Views.RaidServer(e.start)
+		if server then tt:AddLine(L.RAIDS_TIP_SERVER:format(server), 0.8, 0.8, 0.8) end
 		local need = ns.Groups.RoleText(e.roles, true)
 		tt:AddLine(need ~= "" and L.GROUPS_TIP_NEED:format(need) or L.GROUPS_TIP_NEED_ANY, 1, 0.82, 0, true)
 		tt:AddLine(L.RAIDS_TIP_SIZE:format(e.size, e.cap), 0.8, 0.8, 0.8)
@@ -961,7 +992,7 @@ local function RaidRow(e, own)
 	local levels = ns.Groups.Needs(e.title, e.min, e.minIlvl)
 	levels = levels ~= "" and (GREY .. " (" .. levels .. ")|r") or ""
 	local note = e.note ~= "" and (GREY .. " — " .. e.note .. "|r") or ""
-	row.sub = GOLD .. Views.RaidWhen(e.start) .. "|r  " .. WHITE .. e.title .. "|r" .. levels .. note
+	row.sub = Views.RaidTimes(e.start) .. "  " .. WHITE .. e.title .. "|r" .. levels .. note
 	local need = Views.GroupRoles(e.roles, true)
 	row.right = need ~= "" and need or (GREY .. L.GROUPS_NEED_ANY .. "|r")
 	row.detail = e.size .. "/" .. e.cap
@@ -1047,7 +1078,7 @@ function Views.RaidCard(key)
 	if not e then return nil end
 	local row = RaidRow(e, false)
 	local card = { e = e, title = e.title, action = row.action, actionText = row.actionText }
-	card.when = GOLD .. Views.RaidWhen(e.start) .. "|r" .. GREY .. ", " .. Views.RaidIn(e.start) .. "|r"
+	card.when = Views.RaidTimes(e.start) .. GREY .. ", " .. Views.RaidIn(e.start) .. "|r"
 	local who = Codec.Plain(e.guild)
 	if e.level and e.level > 0 then who = who .. ", " .. L.TIP_LEVEL:format(e.level) end
 	card.author = L.RAIDS_CARD_AUTHOR:format(Views.Name(e.name, e.class)) .. "  " .. GREY .. who .. "|r"
